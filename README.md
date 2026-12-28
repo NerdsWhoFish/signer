@@ -12,8 +12,45 @@ The tests cover reconnects, lock, revocation and channel restrictions.
 On Linux and macOS they also exercise the installed OpenSSH client when available.
 
 The [device policy store](adr/0002-persist-device-policy.md) supplies persistent approvals, PIN verification and per-device and per-account lockouts.
-The operator CLI, client and production agent handlers are still pending.
+The operator CLI works offline.
+The workstation client and production agent handlers are still pending.
 There is no deployable server yet.
+
+## Manage device approvals
+
+Run the CLI on the service host with the service stopped.
+The database has a single writer, so this CLI cannot change a running server.
+Build the binary with `go build -o signer ./cmd/signer`.
+
+Use a private directory for the database.
+Provision the pepper as a separate file of exactly 32 random bytes, with no text encoding or trailing newline.
+Store and back it up separately from the database.
+Restrict both files to the operator with Unix mode 0600 or equivalent Windows ACLs.
+The CLI checks Unix permission bits but cannot verify Windows ACLs.
+
+The first `set-pin` creates the database if needed.
+Enter the PIN twice at the hidden terminal prompts.
+Running it again for an existing account replaces the PIN and resets retry counters while preserving approved devices.
+
+```sh
+signer admin --db "$DB" --pepper-file "$PEPPER_FILE" set-pin alice
+```
+
+Verify the transport key fingerprint with the device owner through an independent channel before approving it.
+Use a single plain OpenSSH public key in the file.
+Keep signing keys and private keys out of this workflow.
+
+```sh
+ssh-keygen -lf device.pub
+signer admin --db "$DB" --pepper-file "$PEPPER_FILE" approve alice device.pub
+signer admin --db "$DB" --pepper-file "$PEPPER_FILE" devices
+```
+
+To revoke a device, copy its full `SHA256:` fingerprint from the listing into `FINGERPRINT`.
+
+```sh
+signer admin --db "$DB" --pepper-file "$PEPPER_FILE" revoke alice "$FINGERPRINT"
+```
 
 ## Run the agent compatibility test
 
