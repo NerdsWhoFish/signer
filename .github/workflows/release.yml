@@ -1,0 +1,109 @@
+---
+name: Release
+
+"on":
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version tag at the selected main commit
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: signer-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      github.repository == 'NerdsWhoFish/signer' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate release tag
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          # Docker tags do not support SemVer's "+" build metadata.
+          version='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$'
+          if [[ ! "$RELEASE_TAG" =~ $version ]]; then
+            echo '::error::Select a version tag such as v0.1.0 or v0.1.0-rc.1.'
+            exit 1
+          fi
+          tag_ref="refs/tags/${RELEASE_TAG}^{commit}"
+          tag_commit=$(git rev-parse --verify "$tag_ref")
+          if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
+            echo '::error::The tag must point to the selected main commit.'
+            exit 1
+          fi
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check release prerequisites
+        run: |
+          if [[ ! -s LICENSE ]]; then
+            echo '::error::Publish the project license before releasing Signer.'
+            exit 1
+          fi
+          if ! go run ./cmd/signer help serve; then
+            echo '::error::The production serve command is required.'
+            exit 1
+          fi
+      - run: go test -race ./...
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
+        with:
+          image: >-
+            tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm64
+      - uses: >-
+          docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v3.1.7
+      - name: Validate tap credentials
+        env:
+          TAP_CREDENTIALS_READY: >-
+            ${{ secrets.TAP_APP_ID != '' && secrets.TAP_APP_PRIVATE_KEY != '' }}
+        run: |
+          if [[ "$TAP_CREDENTIALS_READY" != true ]]; then
+            echo '::error::Set the release tap App credentials before running.'
+            exit 1
+          fi
+      - uses: >-
+          actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        id: tap
+        with:
+          app-id: ${{ secrets.TAP_APP_ID }}
+          private-key: ${{ secrets.TAP_APP_PRIVATE_KEY }}
+          owner: NerdsWhoFish
+          repositories: homebrew-tap
+          permission-contents: write
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: >-
+          goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de
+        with:
+          version: v2.20.6
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GORELEASER_CURRENT_TAG: ${{ inputs.tag }}
+          HOMEBREW_TAP_GITHUB_TOKEN: ${{ steps.tap.outputs.token }}

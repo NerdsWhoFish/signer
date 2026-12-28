@@ -13,9 +13,13 @@ export GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
 # Keep paths short enough for Unix sockets and independent of the user's agent.
 dir=$(mktemp -d /tmp/signer.XXXXXXXX)
 container=
+client_agent=
 cleanup() {
     if [[ -S "$dir/control" ]]; then
         ssh -F /dev/null -S "$dir/control" -O exit tester@fixture || true
+    fi
+    if [[ -n "$client_agent" && "$client_agent" != "$dir/client/S.gpg-agent" ]]; then
+        gpgconf --remove-socketdir || echo 'Check the fixture GnuPG socket directory' >&2
     fi
     if [[ -n "$container" ]]; then
         docker stop -t 1 "$container" >/dev/null || echo "Check container $container" >&2
@@ -28,6 +32,11 @@ trap 'exit 1' INT TERM
 cd "$dir"
 export GNUPGHOME="$dir/client" SSH_AUTH_SOCK="$dir/agent"
 mkdir "$GNUPGHOME"
+# On Linux GnuPG can use a per-home socket directory under /run/user.
+client_agent=$(gpgconf --list-dirs agent-socket)
+if [[ "$client_agent" != "$GNUPGHOME/S.gpg-agent" ]]; then
+    gpgconf --create-socketdir
+fi
 gpg --version | head -n 1
 
 # Download packages before generating any credentials. No host mounts or ports.
@@ -73,7 +82,7 @@ opts=(-F /dev/null -o "ProxyCommand=$proxy" -o "UserKnownHostsFile=$dir/known_ho
 remote=/work/tester/worker
 ssh "${opts[@]}" -i "$dir/transport" -o IdentityAgent=none -o ExitOnForwardFailure=yes \
     -M -S "$dir/control" -fN -L "$SSH_AUTH_SOCK:$remote/S.gpg-agent.ssh" \
-    -L "$GNUPGHOME/S.gpg-agent:$remote/S.gpg-agent.extra" tester@fixture
+    -L "$client_agent:$remote/S.gpg-agent.extra" tester@fixture
 unlink transport
 
 assert_locked() {
