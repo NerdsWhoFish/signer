@@ -15,18 +15,28 @@ import (
 
 	"github.com/NerdsWhoFish/signer/internal/policy"
 	"github.com/NerdsWhoFish/signer/internal/sshgate"
+	"github.com/NerdsWhoFish/signer/internal/telemetry"
 	"github.com/urfave/cli/v3"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := command(prompt).Run(ctx, os.Args); err != nil {
+	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+func run() error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	flush, err := telemetry.Configure(ctx)
+	if err != nil {
+		return err
+	}
+	defer flush()
+	return command(prompt).Run(ctx, os.Args)
 }
 
 func prompt(label string) ([]byte, error) {
@@ -59,7 +69,7 @@ func command(read readPIN) *cli.Command {
 				{Name: "devices", Usage: "List approved usernames and device fingerprints", Action: admin(0, read)},
 				{Name: "revoke", ArgsUsage: "USER FINGERPRINT", Usage: "Remove a device approval", Action: admin(2, read)},
 			},
-		}, clientCommand()},
+		}, clientCommand(), serveCommand()},
 	}
 }
 

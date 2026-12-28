@@ -22,6 +22,7 @@ import (
 
 const (
 	approvedGrip = "1234567890ABCDEF1234567890ABCDEF12345678"
+	decryptGrip  = "0123456789ABCDEF0123456789ABCDEF01234567"
 	blockedGrip  = "ABCDEF1234567890ABCDEF1234567890ABCDEF12"
 	okAssuan     = "OK\n"
 	deniedAssuan = "ERR 67109115 OpenPGP operation failed\n"
@@ -33,10 +34,11 @@ var openPGPDevice = sshgate.Device{User: "openpgp", Fingerprint: "device"}
 
 func TestOpenPGPBinding(t *testing.T) {
 	for _, binding := range []worker.OpenPGPBinding{
-		{Socket: "relative", Keygrips: []string{approvedGrip}},
-		{Socket: "/socket\x00tail", Keygrips: []string{approvedGrip}},
+		{Socket: "relative", Signing: approvedGrip},
+		{Socket: "/socket\x00tail", Signing: approvedGrip},
 		{Socket: "/socket"},
-		{Socket: "/socket", Keygrips: []string{"wrong"}},
+		{Socket: "/socket", Signing: "wrong"},
+		{Socket: "/socket", Signing: approvedGrip, Decryption: strings.ToLower(approvedGrip)},
 	} {
 		if _, err := worker.NewOpenPGP(map[sshgate.Device]worker.OpenPGPBinding{openPGPDevice: binding}); err == nil {
 			t.Fatal("accepted invalid binding")
@@ -69,6 +71,8 @@ func TestOpenPGPCommandAndKeyPolicy(t *testing.T) {
 	for _, command := range []string{"KEYINFO ", "HAVEKEY ", "SIGKEY ", "SETKEY "} {
 		c.command(t, command+blockedGrip, noKeyAssuan)
 	}
+	c.command(t, "SIGKEY "+decryptGrip, noKeyAssuan)
+	c.command(t, "SETKEY "+approvedGrip, noKeyAssuan)
 	c.command(t, "HAVEKEY "+blockedGrip+" "+strings.ToLower(approvedGrip), okAssuan)
 	c.command(t, "SIGKEY "+approvedGrip, okAssuan)
 	c.command(t, "SETHASH 8 "+digest, okAssuan)
@@ -93,20 +97,20 @@ func TestOpenPGPDecryptInquiry(t *testing.T) {
 	l := openPGPTestListener(t)
 	serve := openPGPTestWorker(t, l.Addr().String())
 	transcripts := monitorAssuanBackend(t, l, [][]assuanStep{{
-		{"GETINFO restricted\n", okAssuan}, {"SETKEY " + approvedGrip + "\n", okAssuan},
+		{"GETINFO restricted\n", okAssuan}, {"SETKEY " + decryptGrip + "\n", okAssuan},
 		{"PKDECRYPT --kem=PGP\n", "S INQUIRE_MAXLEN 4096\nINQUIRE CIPHERTEXT\n"},
 		{"D %00abc%25%0A\nEND\n", "S PADDING 0\nD decoded%00\nOK\n"},
 	}})
 
 	c := openPGPTestClient(t, t.Context(), serve)
 	const inquiry = "S INQUIRE_MAXLEN 4096\nINQUIRE CIPHERTEXT\n"
-	c.command(t, "SETKEY "+approvedGrip, okAssuan)
+	c.command(t, "SETKEY "+decryptGrip, okAssuan)
 	c.command(t, "PKDECRYPT --kem=CMS", deniedAssuan)
-	c.command(t, "SETKEY "+approvedGrip, okAssuan)
+	c.command(t, "SETKEY "+decryptGrip, okAssuan)
 	c.command(t, "PKDECRYPT", inquiry)
 	c.command(t, "CAN", "ERR 67109141 OpenPGP operation failed\n")
 	c.command(t, "PKDECRYPT", noKeyAssuan)
-	c.command(t, "SETKEY "+approvedGrip, okAssuan)
+	c.command(t, "SETKEY "+decryptGrip, okAssuan)
 	c.command(t, "PKDECRYPT --kem=PGP", inquiry)
 	c.command(t, "D \x00abc%25\nD %0a\nEND", "S PADDING 0\nD decoded%00\nOK\n")
 	c.command(t, "PKDECRYPT --kem=PGP", noKeyAssuan)
@@ -130,7 +134,7 @@ func TestOpenPGPRejectsMalformedInput(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := openPGPTestClient(t, t.Context(), serve)
 			if tc.inquiry {
-				c.command(t, "SETKEY "+approvedGrip, okAssuan)
+				c.command(t, "SETKEY "+decryptGrip, okAssuan)
 				c.command(t, "PKDECRYPT", "S INQUIRE_MAXLEN 4096\nINQUIRE CIPHERTEXT\n")
 			}
 			if _, err := io.WriteString(c.conn, tc.wire); err != nil && !errors.Is(err, io.ErrClosedPipe) {
@@ -195,14 +199,14 @@ func TestOpenPGPCancellationClosesBackend(t *testing.T) {
 
 func openPGPTestWorker(t *testing.T, socket string) sshgate.ServeAgent {
 	t.Helper()
-	grips := []string{strings.ToLower(approvedGrip)}
-	bindings := map[sshgate.Device]worker.OpenPGPBinding{openPGPDevice: {Socket: socket, Keygrips: grips}}
+	bindings := map[sshgate.Device]worker.OpenPGPBinding{
+		openPGPDevice: {Socket: socket, Signing: strings.ToLower(approvedGrip), Decryption: decryptGrip},
+	}
 	serve, err := worker.NewOpenPGP(bindings)
 	if err != nil {
 		t.Fatal(err)
 	}
 	delete(bindings, openPGPDevice)
-	grips[0] = blockedGrip
 	return serve
 }
 
