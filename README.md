@@ -19,8 +19,46 @@ It accepts SSH public key authentication and Git SSH signatures with SHA-256 or 
 These checks cannot identify the intended host or repository, or tell which process requested a signature.
 An unlocked device can sign any correctly formatted request within those limits.
 
-The workstation client, persistent worker configuration and OpenPGP handler are still pending.
+The foreground client can share the SSH connection across local agent sockets.
+Server configuration and the OpenPGP handler are still pending.
 There is no deployable server yet.
+
+## Run the workstation client
+
+On macOS or Linux, keep a separate enrolled transport key in a trusted SSH agent or hardware-backed credential store.
+Give Signer its socket and the matching public key.
+Use a dedicated device credential and verify the server public key through an independent channel.
+The workstation needs neither a copy of the signing key nor access to the cluster.
+
+Start with a new private socket directory.
+Pick an absolute path to a trusted graphical pinentry program.
+Run the client in the foreground in its own terminal.
+
+```sh
+umask 077
+mkdir -p "$HOME/.signer"
+signer client --server "$SIGNER_SERVER" --user alice \
+  --host-key server.pub --device-key device.pub \
+  --device-agent "$SSH_AUTH_SOCK" --pinentry "$PINENTRY" \
+  --ssh-socket "$HOME/.signer/ssh"
+```
+
+In a separate shell, use the new socket for the working identity.
+Keep the original device agent available to the running client.
+
+```sh
+export SSH_AUTH_SOCK="$HOME/.signer/ssh"
+ssh-add -L
+git -c gpg.format=ssh -c user.signingkey="$PWD/identity.pub" commit -S
+```
+
+The first connection, including a key listing, can prompt for the PIN.
+The client never requests a saved PIN or falls back to a different agent.
+Local applications with access to the socket can use the unlocked session.
+Stop the client with Ctrl-C to request a lock.
+If the connection has already dropped, the server may keep the unlock until its original deadline.
+The optional `--pgp-socket` must point at an unused socket path in a separate owner-only GnuPG home.
+Keep the normal keyring untouched and disable local agent autostart when testing.
 
 ## Manage device approvals
 
