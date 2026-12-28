@@ -8,6 +8,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -218,6 +220,9 @@ func (s *Store) Revoke(id sshgate.Device) error {
 		s.gate.Revoke(id)
 	}
 	return s.update(id.User, false, func(a *account) error {
+		if a.Devices[id.Fingerprint] == nil {
+			return errors.New("device is not approved for this user")
+		}
 		delete(a.Devices, id.Fingerprint)
 		return nil
 	})
@@ -249,13 +254,7 @@ func (s *Store) verify(ctx context.Context, id sshgate.Device, pin string) error
 	return nil
 }
 
-// Bind freezes additions for this server. Revoke remains available online.
-func (s *Store) Bind(host ssh.Signer, lifetime time.Duration, serve sshgate.ServeAgent) (*sshgate.Server, error) {
-	s.admin.Lock()
-	defer s.admin.Unlock()
-	if s.gate != nil {
-		return nil, errLive
-	}
+func (s *Store) Devices() ([]sshgate.Device, error) {
 	var ids []sshgate.Device
 	err := s.db.View(func(tx *bolt.Tx) error {
 		return tx.Bucket(accounts).ForEach(func(user, data []byte) error {
@@ -269,6 +268,26 @@ func (s *Store) Bind(host ssh.Signer, lifetime time.Duration, serve sshgate.Serv
 			return nil
 		})
 	})
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(ids, func(a, b sshgate.Device) int {
+		if a.User != b.User {
+			return strings.Compare(a.User, b.User)
+		}
+		return strings.Compare(a.Fingerprint, b.Fingerprint)
+	})
+	return ids, nil
+}
+
+// Bind freezes additions for this server. Revoke remains available online.
+func (s *Store) Bind(host ssh.Signer, lifetime time.Duration, serve sshgate.ServeAgent) (*sshgate.Server, error) {
+	s.admin.Lock()
+	defer s.admin.Unlock()
+	if s.gate != nil {
+		return nil, errLive
+	}
+	ids, err := s.Devices()
 	if err != nil {
 		return nil, err
 	}
