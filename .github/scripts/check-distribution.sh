@@ -32,6 +32,43 @@ require_value() {
 require_value image.digest mutable-tag 'image.digest must be a sha256 image digest'
 require_value config.existingSecret '' 'config.existingSecret is required'
 require_value policy.existingClaim '' 'policy.existingClaim is required'
+require_value readiness.mode other 'readiness.mode must be tcp or loopback'
+require_value policy.seedSecret fixture-config 'requires config.keys excluding policy.db'
+require_value config.keys '{host}' 'config.keys must include server.json'
+require_value config.keys '{server.json,../host}' 'config.keys must contain flat filenames'
+
+pod_spec() {
+    yq -o=json 'select(.kind == "Deployment") | .spec.template.spec' "$1"
+}
+pod_spec "$scratch/chart.yaml" | jq -e '
+    (.initContainers | length == 1) and
+    (.containers[0].readinessProbe == {tcpSocket: {port: "ssh"}}) and
+    (.containers[0].env == null) and
+    (.containers[0].volumeMounts[] | select(.name == "policy") | .subPath == null) and
+    (.volumes[] | select(.name == "config-source") | .secret.items == null)
+' >/dev/null
+
+seed_values=(
+    "${fixture_values[@]}"
+    --set-string policy.seedSecret=fixture-config
+    --set-string 'config.keys={server.json,host}'
+    --set-string readiness.mode=loopback
+    --set-string telemetry.otlpEndpoint=https://collector.example.org
+)
+helm template fixture charts/signer "${seed_values[@]}" > "$scratch/seed.yaml"
+pod_spec "$scratch/seed.yaml" | jq -e '
+    .containers[0] as $server |
+    (.initContainers | map(.name) == ["seed-policy","stage-config"]) and
+    (.initContainers[0].image == $server.image) and
+    ($server.volumeMounts[] | select(.name == "policy") | .subPath == "private") and
+    ($server.readinessProbe.tcpSocket == null) and
+    ($server.readinessProbe.exec.command[2] | contains("127.0.0.1") and contains("POD_IP")) and
+    ($server.env[] | select(.name == "SIGNER_OTLP_ENDPOINT") | .value == "https://collector.example.org") and
+    ($server.env[] | select(.name == "POD_IP") | .valueFrom.fieldRef.fieldPath == "status.podIP") and
+    (.volumes[] | select(.name == "config-source") | .secret.items | map(.key) == ["server.json","host"]) and
+    (.volumes[] | select(.name == "policy-seed") | .secret.items == [{key:"policy.db",path:"policy.db"}])
+' >/dev/null
+seed_policy=$(pod_spec "$scratch/seed.yaml" | jq -er '.initContainers[0].args[0]')
 
 stage_config=$(yq -er '
     select(.kind == "Deployment") | .spec.template.spec.initContainers[0].args[0]
@@ -80,5 +117,37 @@ cmp /input/worker.bundle /stage/private/worker.bundle
 CHECK
     } | docker run -i "${runtime[@]}" --tmpfs /input:mode=0777 \
         --tmpfs /stage:mode=0777 --entrypoint /bin/sh "$image" -e
-    echo "Verified linux/$arch release binary, runtime, and config staging"
+    docker run "${runtime[@]}" --tmpfs /policy:mode=0777 \
+        --tmpfs /seed:mode=0700,uid=10001,gid=10001 \
+        --entrypoint /bin/sh "$image" -ec '
+        expect_failure() {
+            if /bin/sh -ec "$1"; then
+                echo "Unsafe policy bootstrap succeeded" >&2
+                exit 1
+            fi
+        }
+        : > /seed/policy.db
+        expect_failure "$1"
+        test ! -e /policy/private
+        echo seed > /seed/policy.db
+        echo original > /policy/policy.db
+        expect_failure "$1"
+        test ! -e /policy/private
+        rm /policy/policy.db
+        /bin/sh -ec "$1"
+        db=/policy/private/policy.db
+        cmp /seed/policy.db "$db"
+        test "$(stat -c %u:%g:%a /policy/private)" = 10001:10001:700
+        test "$(stat -c %u:%g:%a "$db")" = 10001:10001:600
+        echo live > "$db"
+        echo changed > /seed/policy.db
+        /bin/sh -ec "$1"
+        test "$(cat "$db")" = live
+        chmod 0644 "$db"
+        expect_failure "$1"
+        rm "$db"
+        expect_failure "$1"
+        test ! -e "$db"
+    ' signer-policy-test "$seed_policy"
+    echo "Verified linux/$arch release binary, runtime, config staging and policy bootstrap"
 done
