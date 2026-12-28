@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"runtime"
 	"strings"
+	"syscall"
 	"unicode"
 
 	"github.com/NerdsWhoFish/signer/internal/policy"
@@ -19,7 +21,9 @@ import (
 )
 
 func main() {
-	if err := command(prompt).Run(context.Background(), os.Args); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := command(prompt).Run(ctx, os.Args); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -55,7 +59,7 @@ func command(read readPIN) *cli.Command {
 				{Name: "devices", Usage: "List approved usernames and device fingerprints", Action: admin(0, read)},
 				{Name: "revoke", ArgsUsage: "USER FINGERPRINT", Usage: "Remove a device approval", Action: admin(2, read)},
 			},
-		}},
+		}, clientCommand()},
 	}
 }
 
