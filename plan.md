@@ -14,7 +14,7 @@ Keep the OpenPGP primary key offline.
 
 The client runs one background process per user.
 It exposes private local endpoints for OpenSSH and GnuPG, using Unix sockets on macOS and Linux.
-It talks to a self-hosted service over authenticated HTTPS.
+It connects to a self-hosted [SSH service](adr/0001-use-ssh-for-agent-transport.md) and checks its pinned host key.
 Clients need the service address and an enrollment, with no shell access, Kubernetes credentials or access to the key store.
 
 | Operation | Client sends | Service returns |
@@ -41,7 +41,7 @@ First, run a disposable service-side `gpg-agent` with software subkeys.
 Use [OpenSSH Unix socket forwarding](https://man.openbsd.org/ssh#L) in a test environment to connect its SSH socket and restricted extra socket to an isolated client.
 Exercise all four operations with stock tools.
 Check headless unlock, public key discovery and socket ownership.
-Use this baseline to test Signer's HTTPS bridge while keeping cryptographic operations in GnuPG.
+Use this baseline to test Signer's SSH transport while keeping cryptographic operations in GnuPG.
 
 ## Client and service
 
@@ -58,7 +58,8 @@ Document which platforms pass the end-to-end checks and which only cross-compile
    Prevent local agent autostart from taking over that socket.
    Leave unrelated keyrings alone.
    Test the same setup from a terminal and a GUI Git client.
-3. Translate supported requests into bounded, versioned operations over TLS.
+3. Accept only the two named OpenSSH local forwarding channels for the SSH and OpenPGP agents.
+   Route them to protocol handlers without resolving client-supplied paths on the server.
    Allow public key discovery and authorized signing or decryption only.
    Validate key selection, algorithms, lengths and protocol state.
    Reject unknown commands, agent forwarding extensions, key mutation and export.
@@ -69,13 +70,14 @@ Document which platforms pass the end-to-end checks and which only cross-compile
 
 ## One unlock per device
 
-The proposed enrollment step gives each device a revocable client credential held in the OS credential store.
+Enrollment registers a revocable SSH device key held in the OS credential store.
 This is a separate private credential on the laptop.
 It cannot sign commits or decrypt mail.
 Pair devices through an administrator-approved, single-use flow.
 Keep administration separate from the everyday signing API.
 
-- Prompt through a local pinentry dialog on first use.
+- Require proof of the device key before offering an SSH keyboard-interactive PIN challenge.
+  Display the challenge through local pinentry.
   A short PIN requires the enrolled device.
   Never use the PIN to encrypt stored keys.
   Rate-limit failures across connections and restarts, with account and device lockouts and a documented recovery path.
@@ -83,9 +85,11 @@ Keep administration separate from the everyday signing API.
   Let the operator configure a positive session lifetime on the server, defaulting to 12 hours.
   Set the deadline at unlock and check it on every operation, including on open connections.
   Activity and reconnects cannot extend it.
+  Close every tunnel for the device at expiry, including active forwards.
   Coalesce simultaneous prompts.
 - Support immediate lock and device revocation.
-  Forget sessions when the client exits.
+  Request a lock on explicit client shutdown.
+  If a disconnect prevents delivery, the device key can reconnect until the original deadline.
   Fail closed on cancellation, service loss or uncertain session state.
   Never switch to a local private key automatically.
 
