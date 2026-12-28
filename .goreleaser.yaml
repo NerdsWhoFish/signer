@@ -1,0 +1,71 @@
+version: 2
+project_name: signer
+
+builds:
+  - id: signer
+    main: ./cmd/signer
+    binary: signer
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - ids: [signer]
+    formats: [tar.gz]
+    name_template: "signer_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - LICENSE*
+      - docs/distribution.md
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+signs:
+  - artifacts: checksum
+    cmd: cosign
+    signature: "${artifact}.sigstore.json"
+    args: [sign-blob, --yes, --bundle, "${signature}", "${artifact}"]
+
+release:
+  prerelease: auto
+
+homebrew_casks:
+  - name: signer
+    binaries: [signer]
+    homepage: https://github.com/NerdsWhoFish/signer
+    description: Use self-hosted SSH and OpenPGP signing keys
+    skip_upload: auto
+    repository:
+      owner: NerdsWhoFish
+      name: homebrew-tap
+      branch: main
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    commit_author:
+      use_github_app_token: true
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: [
+              "-dr", "com.apple.quarantine", "{{ .StagedPath }}/signer"
+            ]
+          end
+
+dockers_v2:
+  - ids: [signer]
+    images: [ghcr.io/nerdswhofish/signer]
+    tags: ["v{{ .Version }}"]
+    platforms: [linux/amd64, linux/arm64]
+    labels:
+      org.opencontainers.image.source: https://github.com/NerdsWhoFish/signer
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.version: "{{ .Version }}"
