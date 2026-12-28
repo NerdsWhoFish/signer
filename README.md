@@ -13,7 +13,13 @@ On Linux and macOS they also exercise the installed OpenSSH client when availabl
 
 The [device policy store](adr/0002-persist-device-policy.md) supplies persistent approvals, PIN verification and per-device and per-account lockouts.
 The operator CLI works offline.
-The workstation client and production agent handlers are still pending.
+The internal SSH worker handler binds each approved device to one Ed25519 public key and an operator-selected GnuPG socket.
+It lists only that key and verifies the worker's signature before returning it.
+It accepts SSH public key authentication and Git SSH signatures with SHA-256 or SHA-512 digests.
+These checks cannot identify the intended host or repository, or tell which process requested a signature.
+An unlocked device can sign any correctly formatted request within those limits.
+
+The workstation client, persistent worker configuration and OpenPGP handler are still pending.
 There is no deployable server yet.
 
 ## Manage device approvals
@@ -54,11 +60,11 @@ signer admin --db "$DB" --pepper-file "$PEPPER_FILE" revoke alice "$FINGERPRINT"
 
 ## Run the agent compatibility test
 
-The first test checks what stock clients can do with a remote GnuPG agent.
-It uses stock OpenSSH forwarding as a reference for the Signer transport.
-It does not implement device enrollment, PIN verification or session expiry.
+This test connects stock SSH and Git to the Signer gate using a temporary approval, PIN and test client.
+It checks that a generic signing challenge works directly against the agent and fails through Signer.
+OpenPGP still uses the original OpenSSH forwarding path and bypasses Signer in this test.
 
-On macOS or Linux, use Bash, a local Docker engine, Git with SSH signing support, OpenSSH and GnuPG.
+On macOS or Linux, use Go, Bash, a local Docker engine, Git with SSH signing support, OpenSSH and GnuPG.
 Run this command from the repository root.
 
 ```sh
@@ -81,7 +87,7 @@ The test checks that a locked agent refuses requests, primes the agent caches in
 - Decrypt the original fixture on the client and compare the result byte for byte.
 
 The last check flushes the agent caches and verifies that private key operations fail again.
-Exit status zero and five `PASS` lines indicate success.
+Look for a zero exit status and all five operation checks.
 The test removes the container and local test directory on exit.
 Docker can reuse the cached test image on subsequent runs.
 
