@@ -11,8 +11,8 @@ It checks proof of key ownership before asking for a PIN and closes all of a dev
 The tests cover reconnects, lock, revocation and channel restrictions.
 On Linux and macOS they also exercise the installed OpenSSH client when available.
 
-The transport requires a PIN verifier and agent handlers from its caller.
-Persistent enrollment, throttling and the production GnuPG worker are still pending.
+The [device policy store](adr/0002-persist-device-policy.md) supplies persistent approvals, PIN verification and per-device and per-account lockouts.
+The operator CLI, client and production agent handlers are still pending.
 There is no deployable server yet.
 
 ## Run the agent compatibility test
