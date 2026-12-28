@@ -68,4 +68,5 @@ jobs:
           install-only: true
       - run: bash test/agent/run.sh
       - run: bash test/custody/run.sh
+      - run: bash test/service/run.sh
       - run: bash .github/scripts/check-distribution.sh
