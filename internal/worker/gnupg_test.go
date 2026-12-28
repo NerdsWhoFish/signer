@@ -5,8 +5,6 @@ package worker_test
 import (
 	"context"
 	"crypto/rand"
-	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +15,7 @@ import (
 	"github.com/NerdsWhoFish/signer/internal/policy"
 	"github.com/NerdsWhoFish/signer/internal/sshgate"
 	"github.com/NerdsWhoFish/signer/internal/worker"
+	"github.com/NerdsWhoFish/signer/internal/workstation"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -70,15 +69,9 @@ func TestGnuPGWorker(t *testing.T) {
 			_ = gate.ServeConn(ctx, c)
 		}
 	}()
-	client, err := ssh.Dial("tcp", l.Addr().String(), &ssh.ClientConfig{
-		User:            id.User,
-		HostKeyCallback: ssh.FixedHostKey(host.PublicKey()),
-		Auth: []ssh.AuthMethod{
-			ssh.PublicKeys(device),
-			ssh.KeyboardInteractive(func(_, _ string, _ []string, _ []bool) ([]string, error) {
-				return []string{pin}, nil
-			}),
-		},
+	client, err := workstation.New(workstation.Config{
+		Address: l.Addr().String(), User: id.User, HostKey: host.PublicKey(), Device: device,
+		Prompt: func(context.Context) ([]byte, error) { return []byte(pin), nil },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -93,7 +86,7 @@ func TestGnuPGWorker(t *testing.T) {
 			if err != nil {
 				return
 			}
-			go forward(c, client)
+			go func() { _ = client.Forward(sshgate.SSHAgent, c) }()
 		}
 	}()
 	script, err := filepath.Abs("../../test/agent/ssh.sh")
@@ -108,19 +101,4 @@ func TestGnuPGWorker(t *testing.T) {
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// Test-only workstation shim. Each local agent connection gets a new channel.
-func forward(local net.Conn, client *ssh.Client) {
-	defer func() { _ = local.Close() }()
-	remote, err := client.Dial("unix", string(sshgate.SSHAgent))
-	if err != nil {
-		return
-	}
-	defer func() { _ = remote.Close() }()
-	go func() {
-		_, _ = io.Copy(remote, local)
-		_ = remote.Close()
-	}()
-	_, _ = io.Copy(local, remote)
 }

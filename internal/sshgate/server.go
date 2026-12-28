@@ -15,6 +15,8 @@ import (
 
 const DefaultLifetime = 12 * time.Hour
 
+const LockRequest = "lock@signer.nerdswhofish.com"
+
 // Endpoint names are protocol selectors. Never use one as a filesystem path.
 type Endpoint string
 
@@ -193,7 +195,31 @@ func (s *Server) ServeConn(ctx context.Context, conn net.Conn) error {
 	defer finish()
 	end := context.AfterFunc(session, cancel)
 	defer end()
-	go ssh.DiscardRequests(requests)
+	go func() {
+		for req := range requests {
+			if req.Type != LockRequest || len(req.Payload) != 0 || !req.WantReply {
+				_ = req.Reply(false, nil)
+				continue
+			}
+			// Keep only this transport alive long enough to acknowledge.
+			if !end() {
+				return
+			}
+			finish()
+			s.mu.Lock()
+			e := s.devices[id]
+			current := e != nil && e.session == session
+			if current {
+				e.cancel()
+				s.devices[id] = &enrollment{}
+			}
+			s.mu.Unlock()
+			_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
+			_ = req.Reply(current, nil)
+			cancel()
+			return
+		}
+	}()
 	slots := make(chan struct{}, 16)
 	for ch := range channels {
 		if ctx.Err() != nil || session.Err() != nil {
