@@ -6,6 +6,24 @@
 {{- $config := required "config.existingSecret is required" .Values.config.existingSecret -}}
 {{- $seed := .Values.policy.seedSecret -}}
 {{- $keys := .Values.config.keys -}}
+{{- $bao := .Values.transit -}}
+{{- if $bao.enabled -}}
+{{- if not (regexMatch "^https://[a-zA-Z0-9.-]+(:[0-9]+)?$" $bao.address) -}}
+{{- fail "transit.address must be an HTTPS origin" -}}
+{{- end -}}
+{{- if not (regexMatch "^[^ @]+@sha256:[a-f0-9]{64}$" $bao.image) -}}
+{{- fail "transit.image requires a pinned digest" -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-zA-Z0-9_-]+$" $bao.key) -}}
+{{- fail "transit.key must be a single key name" -}}
+{{- end -}}
+{{- if or (not $keys) (has "worker-passphrase" $keys) (has "pepper" $keys) (has "host" $keys) -}}
+{{- fail "transit requires explicit config.keys without worker-passphrase, pepper or host" -}}
+{{- end -}}
+{{- if or (eq $bao.wrappedSecret $config) (eq $bao.wrappedSecret $seed) -}}
+{{- fail "transit.wrappedSecret must be separate from config and policy" -}}
+{{- end -}}
+{{- end -}}
 {{- if and $keys (not (has "server.json" $keys)) -}}
 {{- fail "config.keys must include server.json" -}}
 {{- end -}}
@@ -35,6 +53,9 @@ spec:
         {{- include "signer.selector" . | nindent 8 }}
     spec:
       automountServiceAccountToken: false
+      {{- if $bao.enabled }}
+      serviceAccountName: {{ required "transit.serviceAccount is required" $bao.serviceAccount | quote }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -82,6 +103,32 @@ spec:
               readOnly: true
             - name: config
               mountPath: /stage
+        {{- if $bao.enabled }}
+        - name: unwrap-transit
+          image: {{ $bao.image | quote }}
+          securityContext:
+            {{- include "signer.containerSecurity" . | nindent 12 }}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              {{- .Files.Get "files/unwrap-transit.sh" | nindent 14 }}
+          env:
+            - name: BAO_ADDR
+              value: {{ $bao.address | quote }}
+            - name: BAO_CACERT
+              value: /auth/ca.crt
+            - name: BAO_ROLE
+              value: {{ required "transit.role is required" $bao.role | quote }}
+            - name: TRANSIT_KEY
+              value: {{ $bao.key | quote }}
+          volumeMounts:
+            - {name: transit-auth, mountPath: /auth, readOnly: true}
+            - {name: transit-wrapped, mountPath: /wrapped, readOnly: true}
+            - {name: config, mountPath: /stage}
+        {{- end }}
       containers:
         - name: signer
           image: {{ $image | quote }}
@@ -132,6 +179,25 @@ spec:
               subPath: private
               {{- end }}
       volumes:
+        {{- if $bao.enabled }}
+        - name: transit-auth
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ required "transit.audience is required" $bao.audience | quote }}
+                  expirationSeconds: 600
+                  path: token
+              - configMap:
+                  name: {{ required "transit.caConfigMap is required" $bao.caConfigMap | quote }}
+                  items: [{key: ca.crt, path: ca.crt}]
+        - name: transit-wrapped
+          secret:
+            secretName: {{ required "transit.wrappedSecret is required" $bao.wrappedSecret | quote }}
+            items:
+              - {key: pepper, path: pepper}
+              - {key: worker-passphrase, path: worker-passphrase}
+              - {key: host, path: host}
+        {{- end }}
         - name: config-source
           secret:
             secretName: {{ $config | quote }}

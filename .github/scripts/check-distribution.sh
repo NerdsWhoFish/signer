@@ -70,6 +70,42 @@ pod_spec "$scratch/seed.yaml" | jq -e '
 ' >/dev/null
 seed_policy=$(pod_spec "$scratch/seed.yaml" | jq -er '.initContainers[0].args[0]')
 
+transit_values=(
+    "${fixture_values[@]}"
+    --set transit.enabled=true
+    --set-string 'config.keys={server.json,working-subkeys.gpg,ssh.pub}'
+    --set-string transit.address=https://openbao.example.org:8200
+    --set-string transit.image=example.org/bao@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    --set-string transit.caConfigMap=test-ca
+    --set-string transit.serviceAccount=test-auth
+    --set-string transit.audience=test-audience
+    --set-string transit.role=test-role
+    --set-string transit.key=test-key
+    --set-string transit.wrappedSecret=wrapped
+)
+helm template fixture charts/signer "${transit_values[@]}" > "$scratch/transit.yaml"
+pod_spec "$scratch/transit.yaml" | jq -e '
+    .automountServiceAccountToken == false and
+    .serviceAccountName == "test-auth" and
+    [.initContainers[].name] == ["stage-config","unwrap-transit"] and
+    ([.initContainers[], .containers[]] |
+      map(select(any(.volumeMounts[]; .name | startswith("transit-"))) | .name) == ["unwrap-transit"]) and
+    (.volumes[] | select(.name == "transit-auth") |
+      .projected.sources[0].serviceAccountToken == {audience:"test-audience",expirationSeconds:600,path:"token"}) and
+    (.volumes[] | select(.name == "config") | .emptyDir.medium == "Memory") and
+    (.volumes[] | select(.name == "transit-wrapped") |
+      .secret.secretName == "wrapped" and [.secret.items[].key] == ["pepper","worker-passphrase","host"])
+' >/dev/null
+for invalid in 'config.keys={server.json,pepper}' 'config.keys={server.json,worker-passphrase}' \
+    'config.keys={server.json,host}' transit.address=http://example.org transit.key=../other \
+    transit.image=example.org/bao:latest transit.wrappedSecret=fixture-config transit.audience=; do
+    if helm template fixture charts/signer "${transit_values[@]}" --set-string "$invalid" \
+        > "$scratch/transit-error" 2>&1; then
+        echo "Unsafe Transit setting accepted: $invalid" >&2
+        exit 1
+    fi
+done
+
 stage_config=$(yq -er '
     select(.kind == "Deployment") | .spec.template.spec.initContainers[0].args[0]
 ' "$scratch/chart.yaml")

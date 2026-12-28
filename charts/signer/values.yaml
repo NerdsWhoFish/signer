@@ -8,6 +8,18 @@ config:
   # Leave empty to stage every file from a dedicated config Secret.
   keys: []
 
+# Optional startup-only OpenBao Kubernetes login and Transit decryption.
+transit:
+  enabled: false
+  image: ""
+  address: ""
+  caConfigMap: ""
+  serviceAccount: ""
+  audience: ""
+  role: ""
+  key: ""
+  wrappedSecret: ""
+
 policy:
   existingClaim: ""
   # Opt in only for a new claim. The Secret must contain policy.db.
