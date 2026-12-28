@@ -23,7 +23,9 @@ archives:
     files:
       - README.md
       - LICENSE*
-      - docs/distribution.md
+      - plan.md
+      - adr/*.md
+      - docs/*.md
 
 checksum:
   name_template: checksums.txt
