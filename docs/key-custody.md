@@ -60,6 +60,23 @@ The passphrase caches have a 24-hour maximum from worker startup. Restart the wo
 
 A graceful shutdown stops the agent, discards its caches, and removes its home. Use a workload supervisor that stops the entire process group or container on failure. If a crash leaves files in the tmpfs mount, stop the worker processes before removing that abandoned runtime directory. Root, the service UID, and the workload operator can access key material in use. Treat a compromise of those principals as exposure of the working keys.
 
+## Kubernetes startup with OpenBao Transit
+
+Use this chart option when a copy of Kubernetes Secrets or a Git backup must be insufficient to unlock the protected export. Kubernetes administrators, OpenBao administrators with access to ciphertext, and anyone who can impersonate the workload or inspect its memory remain trusted. Use a new export and fresh secrets if a prior configuration stored both parts together.
+
+1. Create a dedicated, non-exportable Transit key. Give a dedicated Kubernetes auth role only `update` on `transit/decrypt/<key>`. Bind the exact namespace, ServiceAccount and audience. Disable the default policy and set a short TTL and three token uses. Keep encryption permissions with the provisioning operator.
+2. Independently encrypt the raw 32-byte pepper, the base64 service passphrase file and the private SSH host key using that Transit key. The [Transit API](https://openbao.org/docs/secrets/transit/) accepts base64 of each file. Preserve each returned ciphertext exactly, without an extra newline. Put these three ciphertexts in a separate Secret under `pepper`, `worker-passphrase` and `host`. Keep the ordinary configuration Secret limited to `server.json`, `working-subkeys.gpg` and `ssh.pub`. Use a separate policy seed when initializing a new claim.
+3. Set `config.keys` to those three ordinary filenames. Enable `transit.enabled` and set the following values under `transit`.
+
+| Value | Input |
+| --- | --- |
+| `image` | OpenBao CLI image pinned by sha256, with BusyBox sh, base64, stat and wc |
+| `address`, `caConfigMap` | HTTPS origin and trusted ConfigMap containing `ca.crt` |
+| `serviceAccount`, `audience`, `role` | Values matching the Kubernetes login binding |
+| `key`, `wrappedSecret` | Key name under the transit mount and Secret containing ciphertexts |
+
+Only the unwrap init container mounts the projected login token. The running server reads staged files from a read-only memory volume. Verify all three paths in the server configuration point into that volume. Failed authentication, missing inputs or failed decryption block startup. A new pod requires a reachable OpenBao. Restart the deployment after changing inputs. Back up the Transit key through the independent OpenBao recovery process and test recovery before relying on this arrangement.
+
 ## Back up and restore
 
 1. Keep the protected subkey export, public identity pins, and device policy records in a trusted backup. Store the service passphrase and the policy database pepper separately from the backups they protect. Keep an offline copy of the original certificate, working keys, primary key, and revocation material.
