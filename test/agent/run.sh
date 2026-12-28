@@ -56,7 +56,7 @@ worker() {
     docker exec -i -u tester "$container" sh -s -- "$1" < "$here/worker.sh"
 }
 worker prepare
-for file in public.gpg identity.pub message.gpg; do
+for file in public.gpg identity.pub message.gpg grips; do
     docker exec "$container" cat "/work/tester/$file" > "$file"
 done
 gpg --batch --no-autostart --import public.gpg
@@ -90,7 +90,7 @@ assert_locked
 worker unlock
 ssh-add -T "$dir/identity.pub"
 SIGNER_TEST_AGENT_DIR="$dir" SIGNER_TEST_SSH_OPTIONS="$(printf '%s\n' "${opts[@]}")" \
-    go test -C "$here/../.." -count=1 -v -run '^TestGnuPGWorker$' ./internal/worker
+    go test -C "$here/../.." -count=1 -v -run '^TestGnuPG(Worker|OpenPGPWorker)$' ./internal/worker
 
 gpg --no-autostart --batch --detach-sign message
 gpg --no-autostart --batch --verify message.sig message
@@ -100,5 +100,7 @@ echo 'PASS OpenPGP decryption'
 
 worker lock
 assert_locked
+SIGNER_TEST_AGENT_DIR="$dir" SIGNER_TEST_OPENPGP_LOCKED=1 \
+    go test -C "$here/../.." -count=1 -v -run '^TestGnuPGOpenPGPWorker$' ./internal/worker
 test -z "$(find "$GNUPGHOME" -name '*.key' -print)"
 echo 'PASS locked before unlock and after cache flush'
