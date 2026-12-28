@@ -89,25 +89,8 @@ assert_locked() {
 assert_locked
 worker unlock
 ssh-add -T "$dir/identity.pub"
-ssh -n "${opts[@]}" -i "$dir/identity.pub" tester@fixture true
-echo 'PASS SSH authentication'
-
-printf 'fixture@example.invalid %s\n' "$(cat identity.pub)" > allowed
-git init -q -b main repo
-(
-    cd repo
-    git config gpg.format ssh
-    git config user.signingkey "$dir/identity.pub"
-    git config gpg.ssh.allowedSignersFile "$dir/allowed"
-    git commit -q --allow-empty -S -m 'test: fixture'
-    git verify-commit HEAD
-    git tag -s v0 -m 'test'
-    git verify-tag v0
-    printf -v GIT_SSH_COMMAND '%q ' ssh "${opts[@]}" -i "$dir/identity.pub"
-    export GIT_SSH_COMMAND
-    git push tester@fixture:/work/tester/remote.git main v0
-)
-echo 'PASS Git SSH commit, tag and push'
+SIGNER_TEST_AGENT_DIR="$dir" SIGNER_TEST_SSH_OPTIONS="$(printf '%s\n' "${opts[@]}")" \
+    go test -C "$here/../.." -count=1 -v -run '^TestGnuPGWorker$' ./internal/worker
 
 gpg --no-autostart --batch --detach-sign message
 gpg --no-autostart --batch --verify message.sig message
