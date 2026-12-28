@@ -87,6 +87,41 @@ The chart uses one replica and replaces the old Pod before starting the new one.
 For offline policy administration, stop the Deployment before opening its database.
 An upgrade or Pod restart requires users to unlock again.
 
+### Optional first boot
+
+By default Signer opens the existing database at the claim root.
+For a new, empty claim, set `policy.seedSecret` to a Secret containing a provisioned `policy.db`.
+Give UID 10001 write access to the claim root.
+The init container installs the database once under `private/` with owner-only permissions.
+Keep this setting on subsequent upgrades so the same directory stays mounted.
+The init container rejects a root-level database or damaged private directory.
+It never replaces existing policy with a changed seed.
+A replacement claim starts from the original seed, so restore current approvals and revocations before accepting clients.
+Keep production seed backups separate from the pepper.
+
+The following values suit a disposable boot check with a shared Secret.
+List each runtime filename in `config.keys` when sharing a Secret so only the init container sees the seed.
+
+```yaml
+config:
+  existingSecret: example-config
+  keys: [server.json, pepper, host, working-subkeys.gpg, worker-passphrase, ssh.pub]
+policy:
+  existingClaim: example-policy
+  seedSecret: example-config
+readiness:
+  mode: loopback
+telemetry:
+  otlpEndpoint: https://collector.example.org:4318
+```
+
+Use `readiness.mode: loopback` with `listen` set to `127.0.0.1:2222` in `server.json`.
+The probe checks that loopback accepts connections and the Pod IP refuses them.
+It only checks the listener. Configure the bind address in the Secret before startup.
+The default `tcp` mode checks port 2222 on the Pod IP.
+Leave `telemetry.otlpEndpoint` empty to disable OTLP export.
+See [telemetry](telemetry.md) for the collector requirements.
+
 ## Test the package locally
 
 Use Go, GoReleaser 2.20.6, Docker with Buildx and amd64/arm64 support, Helm, jq, and yq 4.

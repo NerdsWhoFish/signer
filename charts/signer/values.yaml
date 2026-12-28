@@ -5,9 +5,20 @@ image:
 
 config:
   existingSecret: ""
+  # Leave empty to stage every file from a dedicated config Secret.
+  keys: []
 
 policy:
   existingClaim: ""
+  # Opt in only for a new claim. The Secret must contain policy.db.
+  seedSecret: ""
+
+readiness:
+  # Match the listener in server.json. Use loopback for 127.0.0.1:2222.
+  mode: tcp
+
+telemetry:
+  otlpEndpoint: ""
 
 resources:
   requests:
