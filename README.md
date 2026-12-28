@@ -1,12 +1,24 @@
 # Signer
 
 Signer will let a workstation use SSH and OpenPGP private keys held by a self-hosted service.
-See the [v0.1 plan](plan.md) for the proposed client, HTTPS gateway and security model.
+See the [v0.1 plan](plan.md) and [SSH transport decision](adr/0001-use-ssh-for-agent-transport.md).
+
+## Test the SSH transport
+
+Run `go test -race ./...` to exercise the internal SSH server with disposable transport keys and test handlers.
+The server accepts only username and device key pairs approved at startup.
+It checks proof of key ownership before asking for a PIN and closes all of a device's connections at its original deadline.
+The tests cover reconnects, lock, revocation and channel restrictions.
+On Linux and macOS they also exercise the installed OpenSSH client when available.
+
+The transport requires a PIN verifier and agent handlers from its caller.
+Persistent enrollment, throttling and the production GnuPG worker are still pending.
+There is no deployable server yet.
 
 ## Run the agent compatibility test
 
 The first test checks what stock clients can do with a remote GnuPG agent.
-It uses OpenSSH forwarding as a reference for the future HTTPS bridge.
+It uses stock OpenSSH forwarding as a reference for the Signer transport.
 It does not implement device enrollment, PIN verification or session expiry.
 
 On macOS or Linux, use Bash, a local Docker engine, Git with SSH signing support, OpenSSH and GnuPG.
