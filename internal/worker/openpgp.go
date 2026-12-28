@@ -17,28 +17,32 @@ import (
 // OpenPGPBinding selects an operator-owned gpg-agent extra socket and the
 // working keygrips a device may use. Keep the primary key offline.
 type OpenPGPBinding struct {
-	Socket   string
-	Keygrips []string
+	Socket     string
+	Signing    string
+	Decryption string
 }
 
 type openPGPWorker struct {
 	socket string
-	grips  map[string]bool
+	grips  map[string]string
 }
 
 func NewOpenPGP(bindings map[sshgate.Device]OpenPGPBinding) (sshgate.ServeAgent, error) {
 	approved := make(map[sshgate.Device]openPGPWorker, len(bindings))
 	for id, b := range bindings {
 		if id.User == "" || id.Fingerprint == "" || !filepath.IsAbs(b.Socket) ||
-			strings.ContainsRune(b.Socket, 0) || len(b.Keygrips) == 0 {
+			strings.ContainsRune(b.Socket, 0) || strings.EqualFold(b.Signing, b.Decryption) {
 			return nil, errors.New("incomplete OpenPGP worker binding")
 		}
-		w := openPGPWorker{socket: b.Socket, grips: make(map[string]bool, len(b.Keygrips))}
-		for _, grip := range b.Keygrips {
+		w := openPGPWorker{socket: b.Socket, grips: make(map[string]string, 2)}
+		for command, grip := range map[string]string{"SIGKEY": b.Signing, "SETKEY": b.Decryption} {
+			if grip == "" {
+				continue
+			}
 			if !validOpenPGPHex(grip, 20) {
 				return nil, errors.New("invalid OpenPGP keygrip")
 			}
-			w.grips[strings.ToUpper(grip)] = true
+			w.grips[strings.ToUpper(grip)] = command
 		}
 		approved[id] = w
 	}
@@ -117,7 +121,7 @@ func (w openPGPWorker) request(client assuanPeer, line string, selected *openPGP
 			break
 		}
 		grip := strings.ToUpper(arg)
-		if !w.grips[grip] {
+		if role := w.grips[grip]; role == "" || (command != "KEYINFO" && role != command) {
 			return assuanReply{code: assuanNoSecretKey}, nil
 		}
 		if command == "KEYINFO" {
@@ -151,7 +155,7 @@ func (w openPGPWorker) haveKeys(ctx context.Context, arg string) assuanReply {
 		if !validOpenPGPHex(token, 20) {
 			return assuanReply{code: assuanForbidden}
 		}
-		if grip := strings.ToUpper(token); w.grips[grip] {
+		if grip := strings.ToUpper(token); w.grips[grip] != "" {
 			approved = append(approved, grip)
 		}
 	}
@@ -162,7 +166,7 @@ func (w openPGPWorker) haveKeys(ctx context.Context, arg string) assuanReply {
 }
 
 func (w openPGPWorker) useKey(client assuanPeer, line string, selected openPGPSelection) (assuanReply, error) {
-	if !w.grips[selected.grip] {
+	if selected.command == "" || w.grips[selected.grip] != selected.command {
 		return assuanReply{code: assuanNoSecretKey}, nil
 	}
 	setup := []string{selected.command + " " + selected.grip}

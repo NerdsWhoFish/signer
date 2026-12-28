@@ -235,15 +235,15 @@ func (cfg serverConfig) start(ctx context.Context, root string, pub ssh.PublicKe
 		if b.SSH {
 			sshKeys[id] = worker.SSHBinding{Socket: w.SSHSocket, Key: pub}
 		}
-		var grips []string
+		pgp := worker.OpenPGPBinding{Socket: w.OpenPGPSocket}
 		if b.Sign {
-			grips = append(grips, cfg.Signing.Keygrip)
+			pgp.Signing = cfg.Signing.Keygrip
 		}
 		if b.Decrypt {
-			grips = append(grips, cfg.Encryption.Keygrip)
+			pgp.Decryption = cfg.Encryption.Keygrip
 		}
-		if len(grips) != 0 {
-			pgpKeys[id] = worker.OpenPGPBinding{Socket: w.OpenPGPSocket, Keygrips: grips}
+		if b.Sign || b.Decrypt {
+			pgpKeys[id] = pgp
 		}
 	}
 	auth, err := worker.NewSSH(sshKeys)

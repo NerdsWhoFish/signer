@@ -41,26 +41,26 @@ func TestGnuPGOpenPGPWorker(t *testing.T) {
 
 	locked := os.Getenv("SIGNER_TEST_OPENPGP_LOCKED") == "1"
 	t.Run("both working subkeys", func(t *testing.T) {
-		checkOpenPGPFixture(t, dir, []string{byUsage["s"], byUsage["e"]}, !locked, !locked)
+		checkOpenPGPFixture(t, dir, byUsage["s"], byUsage["e"], !locked, !locked)
 	})
 	if !locked {
 		t.Run("signing subkey only", func(t *testing.T) {
-			checkOpenPGPFixture(t, dir, []string{byUsage["s"]}, true, false)
+			checkOpenPGPFixture(t, dir, byUsage["s"], "", true, false)
 		})
 		t.Run("decryption subkey only", func(t *testing.T) {
-			checkOpenPGPFixture(t, dir, []string{byUsage["e"]}, false, true)
+			checkOpenPGPFixture(t, dir, "", byUsage["e"], false, true)
 		})
 	}
 }
 
-func checkOpenPGPFixture(t *testing.T, dir string, grips []string, wantSign, wantDecrypt bool) {
+func checkOpenPGPFixture(t *testing.T, dir, signing, decryption string, wantSign, wantDecrypt bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	device, host := newKey(t), newKey(t)
 	id := sshgate.Device{User: "fixture", Fingerprint: ssh.FingerprintSHA256(device.PublicKey())}
 	serve, err := worker.NewOpenPGP(map[sshgate.Device]worker.OpenPGPBinding{
-		id: {Socket: filepath.Join(dir, "client", "S.gpg-agent"), Keygrips: grips},
+		id: {Socket: filepath.Join(dir, "client", "S.gpg-agent"), Signing: signing, Decryption: decryption},
 	})
 	if err != nil {
 		t.Fatal(err)
