@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -304,7 +305,10 @@ func readAssuanScript(l net.Listener, steps []assuanStep, reached chan<- struct{
 		close(reached)
 	}
 	var next [1]byte
-	if n, err := conn.Read(next[:]); n != 0 || !errors.Is(err, io.EOF) {
+	n, err := conn.Read(next[:])
+	// Linux can reset the socket if cancellation leaves a reply unread.
+	canceled := reached != nil && errors.Is(err, syscall.ECONNRESET)
+	if n != 0 || (!errors.Is(err, io.EOF) && !canceled) {
 		return fmt.Errorf("agent did not close after the expected transaction: %d bytes, %v", n, err)
 	}
 	return nil
