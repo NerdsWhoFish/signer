@@ -69,7 +69,7 @@ func command(read readPIN) *cli.Command {
 				{Name: "devices", Usage: "List approved usernames and device fingerprints", Action: admin(0, read)},
 				{Name: "revoke", ArgsUsage: "USER FINGERPRINT", Usage: "Remove a device approval", Action: admin(2, read)},
 			},
-		}, clientCommand()},
+		}, clientCommand(), serveCommand()},
 	}
 }
 

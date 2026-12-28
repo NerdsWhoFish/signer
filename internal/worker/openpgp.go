@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/NerdsWhoFish/signer/internal/sshgate"
+	"github.com/NerdsWhoFish/signer/internal/telemetry"
 )
 
 // OpenPGPBinding selects an operator-owned gpg-agent extra socket and the
@@ -186,7 +187,16 @@ func (w openPGPWorker) useKey(client assuanPeer, line string, selected openPGPSe
 	}
 }
 
-func (w openPGPWorker) exchange(ctx context.Context, job assuanJob) assuanReply {
+func (w openPGPWorker) exchange(ctx context.Context, job assuanJob) (result assuanReply) {
+	op := "worker.openpgp.lookup"
+	switch job.kind {
+	case assuanSignature:
+		op = "worker.openpgp.sign"
+	case assuanDecryption:
+		op = "worker.openpgp.decrypt"
+	}
+	ctx, done := telemetry.Start(ctx, op)
+	defer func() { done(result.code == 0) }()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", w.socket)
