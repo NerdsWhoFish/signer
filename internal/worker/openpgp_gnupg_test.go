@@ -59,8 +59,9 @@ func checkOpenPGPFixture(t *testing.T, dir string, grips []string, wantSign, wan
 	defer cancel()
 	device, host := newKey(t), newKey(t)
 	id := sshgate.Device{User: "fixture", Fingerprint: ssh.FingerprintSHA256(device.PublicKey())}
+	agentSocket := fixtureGPGConf(t, filepath.Join(dir, "client"), "--list-dirs", "agent-socket")
 	serve, err := worker.NewOpenPGP(map[sshgate.Device]worker.OpenPGPBinding{
-		id: {Socket: filepath.Join(dir, "client", "S.gpg-agent"), Keygrips: grips},
+		id: {Socket: agentSocket, Keygrips: grips},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +73,12 @@ func checkOpenPGPFixture(t *testing.T, dir string, grips []string, wantSign, wan
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(home) })
-	socket := listen(t, "unix", filepath.Join(home, "S.gpg-agent"))
+	clientSocket := fixtureGPGConf(t, home, "--list-dirs", "agent-socket")
+	if filepath.Dir(clientSocket) != home {
+		fixtureGPGConf(t, home, "--create-socketdir")
+		t.Cleanup(func() { fixtureGPGConf(t, home, "--remove-socketdir") })
+	}
+	socket := listen(t, "unix", clientSocket)
 	go func() {
 		for {
 			conn, err := socket.Accept()
@@ -121,6 +127,15 @@ func checkOpenPGPFixture(t *testing.T, dir string, grips []string, wantSign, wan
 	if err != nil || len(keys) != 0 {
 		t.Fatalf("client key files = %d, error %v", len(keys), err)
 	}
+}
+
+func fixtureGPGConf(t *testing.T, home string, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("gpgconf", append([]string{"--homedir", home}, args...)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("gpgconf %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func openPGPFixtureSSH(t *testing.T, ctx context.Context, host, device ssh.Signer, id sshgate.Device, serve sshgate.ServeAgent) *ssh.Client {
