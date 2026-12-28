@@ -8,8 +8,10 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/NerdsWhoFish/signer/internal/telemetry"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -112,7 +114,9 @@ func (s *Server) lookup(id Device) (*enrollment, context.Context) {
 	return e, nil
 }
 
-func (s *Server) unlock(ctx context.Context, id Device, expected *enrollment, pin string) (context.Context, error) {
+func (s *Server) unlock(ctx context.Context, id Device, expected *enrollment, pin string) (_ context.Context, err error) {
+	ctx, done := telemetry.Start(ctx, "gate.unlock")
+	defer func() { done(err == nil) }()
 	if pin == "" || s.verify(ctx, id, pin) != nil {
 		return nil, errDenied
 	}
@@ -195,8 +199,14 @@ func (s *Server) ServeConn(ctx context.Context, conn net.Conn) error {
 	defer finish()
 	end := context.AfterFunc(session, cancel)
 	defer end()
+	var traced atomic.Pointer[context.Context]
 	go func() {
 		for req := range requests {
+			if req.Type == telemetry.TraceRequest && req.WantReply && len(req.Payload) == 55 {
+				parent, ok := telemetry.Extract(active, string(req.Payload))
+				_ = req.Reply(ok && traced.CompareAndSwap(nil, &parent), nil)
+				continue
+			}
 			if req.Type != LockRequest || len(req.Payload) != 0 || !req.WantReply {
 				_ = req.Reply(false, nil)
 				continue
@@ -245,7 +255,13 @@ func (s *Server) ServeConn(ctx context.Context, conn net.Conn) error {
 			defer func() { <-slots }()
 			defer func() { _ = stream.Close() }()
 			if session.Err() == nil && active.Err() == nil {
-				s.serve(active, id, ep, stream)
+				ctx := active
+				if parent := traced.Load(); parent != nil {
+					ctx = *parent
+				}
+				ctx, done := telemetry.Start(ctx, "gate.channel")
+				defer func() { done(ctx.Err() == nil) }()
+				s.serve(ctx, id, ep, stream)
 			}
 		}()
 	}

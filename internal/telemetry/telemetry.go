@@ -1,0 +1,102 @@
+// Package telemetry records fixed operation names and outcomes only.
+package telemetry
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/url"
+	"os"
+	"time"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/resource"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
+)
+
+const TraceRequest = "traceparent@signer.nerdswhofish.com"
+
+func Configure(ctx context.Context) (func(), error) {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(error) {
+		slog.Error("telemetry export failed")
+	}))
+	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}))
+	res := resource.NewSchemaless(attribute.String("service.name", "signer"))
+	traces := []sdktrace.TracerProviderOption{sdktrace.WithResource(res)}
+	metrics := []sdkmetric.Option{sdkmetric.WithResource(res)}
+	if endpoint := os.Getenv("SIGNER_OTLP_ENDPOINT"); endpoint != "" {
+		u, err := url.Parse(endpoint)
+		if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
+			u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return nil, errors.New("invalid Signer OTLP endpoint")
+		}
+		spans, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(u.JoinPath("v1/traces").String()))
+		if err != nil {
+			return nil, errors.New("cannot configure trace exporter")
+		}
+		points, err := otlpmetrichttp.New(ctx, otlpmetrichttp.WithEndpointURL(u.JoinPath("v1/metrics").String()))
+		if err != nil {
+			_ = spans.Shutdown(ctx)
+			return nil, errors.New("cannot configure metric exporter")
+		}
+		traces = append(traces, sdktrace.WithBatcher(spans))
+		metrics = append(metrics, sdkmetric.WithReader(sdkmetric.NewPeriodicReader(points)))
+	}
+	tp := sdktrace.NewTracerProvider(traces...)
+	mp := sdkmetric.NewMeterProvider(metrics...)
+	otel.SetTracerProvider(tp)
+	otel.SetMeterProvider(mp)
+	return func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if errors.Join(tp.Shutdown(ctx), mp.Shutdown(ctx)) != nil {
+			slog.Error("telemetry flush failed")
+		}
+	}, nil
+}
+
+// Only traceparent crosses the SSH boundary. Baggage may contain private data.
+func Parent(ctx context.Context) string {
+	carrier := propagation.MapCarrier{}
+	propagation.TraceContext{}.Inject(ctx, carrier)
+	return carrier.Get("traceparent")
+}
+
+func Extract(ctx context.Context, value string) (context.Context, bool) {
+	if len(value) != 55 {
+		return ctx, false
+	}
+	out := propagation.TraceContext{}.Extract(ctx, propagation.MapCarrier{"traceparent": value})
+	return out, trace.SpanContextFromContext(out).IsRemote()
+}
+
+func Start(ctx context.Context, op string) (context.Context, func(bool)) {
+	ctx, span := otel.Tracer("signer").Start(ctx, op)
+	started := time.Now()
+	return ctx, func(ok bool) {
+		defer span.End()
+		outcome := "success"
+		if !ok {
+			outcome = "failure"
+			span.SetStatus(codes.Error, "operation failed")
+		}
+		span.SetAttributes(attribute.String("outcome", outcome))
+		duration := time.Since(started).Seconds()
+		hist, err := otel.Meter("signer").Float64Histogram("signer.operation.duration", metric.WithUnit("s"))
+		if err == nil {
+			hist.Record(ctx, duration, metric.WithAttributes(attribute.String("operation", op), attribute.String("outcome", outcome)))
+		}
+		sc := span.SpanContext()
+		slog.InfoContext(ctx, "signer operation", "operation", op, "outcome", outcome,
+			"trace_id", sc.TraceID().String(), "span_id", sc.SpanID().String())
+	}
+}
