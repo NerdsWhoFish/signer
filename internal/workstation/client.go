@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/NerdsWhoFish/signer/internal/sshgate"
+	"github.com/NerdsWhoFish/signer/internal/telemetry"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -79,9 +80,11 @@ func (cfg Config) auth(ctx context.Context) ssh.ClientAuthCallback {
 	}
 }
 
-func (c *Client) dial() (*ssh.Client, error) {
+func (c *Client) dial() (_ *ssh.Client, result error) {
 	ctx, cancel := context.WithTimeout(c.ctx, time.Minute)
 	defer cancel()
+	ctx, end := telemetry.Start(ctx, "client.connect")
+	defer func() { end(result == nil) }()
 	raw, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", c.cfg.Address)
 	if err != nil {
 		return nil, errors.New("signer unreachable")
@@ -92,11 +95,19 @@ func (c *Client) dial() (*ssh.Client, error) {
 		HostKeyCallback: ssh.FixedHostKey(c.cfg.HostKey),
 		AuthCallback:    c.cfg.auth(ctx),
 	})
-	if !stop() || err != nil || ctx.Err() != nil {
-		_ = raw.Close()
-		return nil, errAuth
+	if err == nil {
+		client := ssh.NewClient(conn, channels, requests)
+		if parent := telemetry.Parent(ctx); parent != "" {
+			_, _, err = client.SendRequest(telemetry.TraceRequest, true, []byte(parent))
+		}
+		if stop() && err == nil && ctx.Err() == nil {
+			return client, nil
+		}
+	} else {
+		stop()
 	}
-	return ssh.NewClient(conn, channels, requests), nil
+	_ = raw.Close()
+	return nil, errAuth
 }
 
 func (c *Client) forget(a *attempt) {

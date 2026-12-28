@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/NerdsWhoFish/signer/internal/sshgate"
+	"github.com/NerdsWhoFish/signer/internal/telemetry"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 )
@@ -167,7 +168,9 @@ func permitted(data, key []byte) bool {
 	}
 }
 
-func (b SSHBinding) sign(ctx context.Context, data []byte) *ssh.Signature {
+func (b SSHBinding) sign(ctx context.Context, data []byte) (result *ssh.Signature) {
+	ctx, done := telemetry.Start(ctx, "worker.ssh.sign")
+	defer func() { done(result != nil) }()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", b.Socket)
