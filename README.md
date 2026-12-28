@@ -1,6 +1,7 @@
 # Signer
 
-Signer will let a workstation use SSH and OpenPGP private keys held by a self-hosted service.
+Signer lets a workstation use SSH and OpenPGP working keys held by a self-hosted GnuPG service.
+Start with disposable keys and the [service setup guide](docs/server.md).
 See the [v0.1 plan](plan.md) and [SSH transport decision](adr/0001-use-ssh-for-agent-transport.md).
 
 ## Test the SSH transport
@@ -19,9 +20,9 @@ It accepts SSH public key authentication and Git SSH signatures with SHA-256 or 
 These checks cannot identify the intended host or repository, or tell which process requested a signature.
 An unlocked device can sign any correctly formatted request within those limits.
 
-The foreground client can share the SSH connection across local agent sockets.
-Server configuration and the OpenPGP handler are still pending.
-There is no deployable server yet.
+The foreground client shares the SSH connection across local agent sockets.
+The [OpenPGP handler](docs/openpgp-worker.md) checks each subkey against its assigned operation.
+The [worker](docs/key-custody.md) uses a protected working-subkey export and a separate high-entropy passphrase.
 
 ## Run the workstation client
 
@@ -100,7 +101,7 @@ signer admin --db "$DB" --pepper-file "$PEPPER_FILE" revoke alice "$FINGERPRINT"
 
 This test connects stock SSH and Git to the Signer gate using a temporary approval, PIN and test client.
 It checks that a generic signing challenge works directly against the agent and fails through Signer.
-OpenPGP still uses the original OpenSSH forwarding path and bypasses Signer in this test.
+OpenPGP tests cover the restricted Signer handler and the original OpenSSH forwarding path.
 
 On macOS or Linux, use Go, Bash, a local Docker engine, Git with SSH signing support, OpenSSH and GnuPG.
 Run this command from the repository root.
