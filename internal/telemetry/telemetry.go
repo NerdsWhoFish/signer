@@ -7,8 +7,10 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"sync"
 	"time"
 
+	"github.com/go-logr/logr"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -26,6 +28,8 @@ const TraceRequest = "traceparent@signer.nerdswhofish.com"
 
 func Configure(ctx context.Context) (func(), error) {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+	// SDK diagnostics can include exporter configuration and collector data.
+	otel.SetLogger(logr.Discard())
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(error) {
 		slog.Error("telemetry export failed")
 	}))
@@ -33,17 +37,32 @@ func Configure(ctx context.Context) (func(), error) {
 	res := resource.NewSchemaless(attribute.String("service.name", "signer"))
 	traces := []sdktrace.TracerProviderOption{sdktrace.WithResource(res)}
 	metrics := []sdkmetric.Option{sdkmetric.WithResource(res)}
+	var closeClients func()
 	if endpoint := os.Getenv("SIGNER_OTLP_ENDPOINT"); endpoint != "" {
 		u, err := url.Parse(endpoint)
 		if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
-			u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
 			return nil, errors.New("invalid Signer OTLP endpoint")
 		}
-		spans, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(u.JoinPath("v1/traces").String()))
+		traceClient, err := exporterHTTPClient(u.Scheme, "TRACES")
+		if err != nil {
+			return nil, err
+		}
+		metricClient, err := exporterHTTPClient(u.Scheme, "METRICS")
+		if err != nil {
+			return nil, err
+		}
+		closeClients = func() {
+			traceClient.CloseIdleConnections()
+			metricClient.CloseIdleConnections()
+		}
+		spans, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(u.JoinPath("v1/traces").String()),
+			otlptracehttp.WithHTTPClient(traceClient))
 		if err != nil {
 			return nil, errors.New("cannot configure trace exporter")
 		}
-		points, err := otlpmetrichttp.New(ctx, otlpmetrichttp.WithEndpointURL(u.JoinPath("v1/metrics").String()))
+		points, err := otlpmetrichttp.New(ctx, otlpmetrichttp.WithEndpointURL(u.JoinPath("v1/metrics").String()),
+			otlpmetrichttp.WithHTTPClient(metricClient))
 		if err != nil {
 			_ = spans.Shutdown(ctx)
 			return nil, errors.New("cannot configure metric exporter")
@@ -58,7 +77,16 @@ func Configure(ctx context.Context) (func(), error) {
 	return func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if errors.Join(tp.Shutdown(ctx), mp.Shutdown(ctx)) != nil {
+		if closeClients != nil {
+			defer closeClients()
+		}
+		// Give each signal its full shutdown window when the other is retrying.
+		var tracesErr, metricsErr error
+		var flush sync.WaitGroup
+		flush.Go(func() { tracesErr = tp.Shutdown(ctx) })
+		flush.Go(func() { metricsErr = mp.Shutdown(ctx) })
+		flush.Wait()
+		if errors.Join(tracesErr, metricsErr) != nil {
 			slog.Error("telemetry flush failed")
 		}
 	}, nil
