@@ -142,6 +142,21 @@ func (s *Server) unlock(ctx context.Context, id Device, expected *enrollment, pi
 	return expected.session, nil
 }
 
+func handshakeResult(err error) telemetry.Result {
+	var auth *ssh.ServerAuthError
+	var transport net.Error
+	switch {
+	case err == nil:
+		return telemetry.Success
+	case errors.As(err, &transport) && transport.Timeout():
+		return telemetry.HandshakeTimeout
+	case errors.As(err, &auth):
+		return telemetry.AuthenticationFailed
+	default:
+		return telemetry.TransportFailed
+	}
+}
+
 // ServeConn owns conn and closes it on lock or expiry.
 func (s *Server) ServeConn(ctx context.Context, conn net.Conn) error {
 	ctx, cancel := context.WithCancel(ctx)
@@ -194,7 +209,7 @@ func (s *Server) ServeConn(ctx context.Context, conn net.Conn) error {
 	_, channels, requests, err := ssh.NewServerConn(conn, config)
 	// A TCP probe closes without speaking SSH. Never export the handshake error.
 	if !errors.Is(err, io.EOF) {
-		telemetry.Record(ctx, "gate.handshake", started, err == nil)
+		telemetry.Record(ctx, "gate.handshake", started, handshakeResult(err))
 	}
 	if err != nil {
 		return err

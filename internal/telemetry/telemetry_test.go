@@ -10,10 +10,43 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/baggage"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 )
+
+func TestProbeStatus(t *testing.T) {
+	previous := otel.GetTracerProvider()
+	defer otel.SetTracerProvider(previous)
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	otel.SetTracerProvider(provider)
+	defer func() { _ = provider.Shutdown(t.Context()) }()
+
+	for _, tc := range []struct {
+		result Result
+		status codes.Code
+	}{
+		{SessionBindProbe, codes.Unset}, {AgentOptionProbe, codes.Unset},
+		{KeyListProbe, codes.Unset}, {KeyLookupMiss, codes.Unset}, {SmartcardProbe, codes.Unset},
+		{BindingDenied, codes.Error}, {InvalidFrame, codes.Error},
+		{KeyUnavailable, codes.Error}, {OperationDenied, codes.Error},
+		{AuthenticationFailed, codes.Error}, {TransportFailed, codes.Error},
+		{HandshakeTimeout, codes.Error}, {Result(255), codes.Error},
+	} {
+		recorder.Reset()
+		Record(t.Context(), "worker.ssh.policy", time.Now(), tc.result)
+		spans := recorder.Ended()
+		if len(spans) != 1 || spans[0].Status().Code != tc.status {
+			t.Errorf("result %d did not produce a single %s span", tc.result, tc.status)
+		}
+	}
+}
 
 func TestOTLP(t *testing.T) {
 	old := slog.Default()

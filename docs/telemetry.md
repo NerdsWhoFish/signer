@@ -14,12 +14,27 @@ A client can choose its own trace ID.
 The gate records PIN verification in a separate trace because it precedes the authenticated channel.
 Baggage, trace state and user input stay out of the SSH metadata.
 
-The duration histogram `signer.operation.duration` uses seconds, fixed operation names and a success or failure outcome.
-Logs include trace and span IDs.
-Operation outcomes distinguish transport, unlock and backend failures.
-`gate.handshake` records the overall handshake including authentication. A connection ending with EOF alone is omitted to avoid counting empty probes.
-`worker.ssh.policy` and `worker.openpgp.policy` record rejected bindings and operations before backend dispatch.
-GnuPG capability probes such as `HAVEKEY --list` can produce an expected refusal followed by a supported lookup.
+The duration histogram `signer.operation.duration` uses seconds and two dimensions, `operation` and `outcome`.
+The outcomes are `success`, `failure` and `probe`. Only failures set the span status to error.
+Exclude probes from both sides of a success rate calculation. Count probes separately when investigating changes in client behavior.
+Logs include trace and span IDs. Policy and handshake events include a bounded `reason` on refusals in logs and traces only.
+
+`gate.handshake` records the overall handshake including authentication. Reasons distinguish `authentication_failed`, `handshake_timeout` and `transport_failed`. A connection ending with EOF alone is omitted to avoid counting empty probes.
+
+`worker.ssh.policy` and `worker.openpgp.policy` record local refusals. The following requests still receive a negative protocol response and never reach the backend.
+
+| Probe reason | Recognized request |
+| --- | --- |
+| `session_bind` | OpenSSH session binding for authentication |
+| `agent_option` | GnuPG terminal settings or pinentry notification setup |
+| `smartcard` | Smartcard serial number discovery |
+| `key_list` | GnuPG fast key listing |
+| `key_lookup_miss` | A well-formed key discovery request without a matching working key |
+
+The probe classification describes the request shape. It conveys no trust in the caller.
+Denied bindings, invalid SSH frame lengths, unavailable key selections and other unsupported operations remain failures with reasons `binding_denied`, `invalid_frame`, `key_unavailable` and `operation_denied`.
+An unsuccessful backend request records a failure on its own operation, even when the backend returns the same error code as a local refusal.
+
 `admin.revoke` records the server's local revocation outcome.
 A completed channel says nothing about individual signatures.
 Exporter failures produce a fixed diagnostic without collector responses.

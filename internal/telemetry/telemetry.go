@@ -1,4 +1,4 @@
-// Package telemetry records fixed operation names and outcomes only.
+// Package telemetry records fixed operation names, outcomes and reasons.
 package telemetry
 
 import (
@@ -107,22 +107,68 @@ func Extract(ctx context.Context, value string) (context.Context, bool) {
 	return out, trace.SpanContextFromContext(out).IsRemote()
 }
 
+// Result keeps request text and error strings out of every signal.
+type Result uint8
+
+const (
+	Failure Result = iota
+	Success
+	BindingDenied
+	InvalidFrame
+	OperationDenied
+	KeyUnavailable
+	AuthenticationFailed
+	HandshakeTimeout
+	TransportFailed
+	SessionBindProbe
+	KeyListProbe
+	KeyLookupMiss
+	AgentOptionProbe
+	SmartcardProbe
+)
+
+var results = [...]struct{ outcome, reason string }{
+	Failure:              {"failure", ""},
+	Success:              {"success", ""},
+	BindingDenied:        {"failure", "binding_denied"},
+	InvalidFrame:         {"failure", "invalid_frame"},
+	OperationDenied:      {"failure", "operation_denied"},
+	KeyUnavailable:       {"failure", "key_unavailable"},
+	AuthenticationFailed: {"failure", "authentication_failed"},
+	HandshakeTimeout:     {"failure", "handshake_timeout"},
+	TransportFailed:      {"failure", "transport_failed"},
+	SessionBindProbe:     {"probe", "session_bind"},
+	KeyListProbe:         {"probe", "key_list"},
+	KeyLookupMiss:        {"probe", "key_lookup_miss"},
+	AgentOptionProbe:     {"probe", "agent_option"},
+	SmartcardProbe:       {"probe", "smartcard"},
+}
+
 func Start(ctx context.Context, op string) (context.Context, func(bool)) {
-	return startAt(ctx, op, time.Now())
-}
-
-func Record(ctx context.Context, op string, started time.Time, success bool) {
-	_, done := startAt(ctx, op, started)
-	done(success)
-}
-
-func startAt(ctx context.Context, op string, started time.Time) (context.Context, func(bool)) {
-	ctx, span := otel.Tracer("signer").Start(ctx, op, trace.WithTimestamp(started))
+	ctx, finish := startAt(ctx, op, time.Now())
 	return ctx, func(ok bool) {
+		if ok {
+			finish(Success)
+		} else {
+			finish(Failure)
+		}
+	}
+}
+
+func Record(ctx context.Context, op string, started time.Time, result Result) {
+	_, done := startAt(ctx, op, started)
+	done(result)
+}
+
+func startAt(ctx context.Context, op string, started time.Time) (context.Context, func(Result)) {
+	ctx, span := otel.Tracer("signer").Start(ctx, op, trace.WithTimestamp(started))
+	return ctx, func(result Result) {
 		defer span.End()
-		outcome := "success"
-		if !ok {
-			outcome = "failure"
+		if int(result) >= len(results) {
+			result = Failure
+		}
+		outcome, reason := results[result].outcome, results[result].reason
+		if outcome == "failure" {
 			span.SetStatus(codes.Error, "operation failed")
 		}
 		span.SetAttributes(attribute.String("outcome", outcome))
@@ -132,7 +178,14 @@ func startAt(ctx context.Context, op string, started time.Time) (context.Context
 			hist.Record(ctx, duration, metric.WithAttributes(attribute.String("operation", op), attribute.String("outcome", outcome)))
 		}
 		sc := span.SpanContext()
-		slog.InfoContext(ctx, "signer operation", "operation", op, "outcome", outcome,
-			"trace_id", sc.TraceID().String(), "span_id", sc.SpanID().String())
+		attrs := []slog.Attr{
+			slog.String("operation", op), slog.String("outcome", outcome),
+			slog.String("trace_id", sc.TraceID().String()), slog.String("span_id", sc.SpanID().String()),
+		}
+		if reason != "" {
+			span.SetAttributes(attribute.String("reason", reason))
+			attrs = append(attrs, slog.String("reason", reason))
+		}
+		slog.LogAttrs(ctx, slog.LevelInfo, "signer operation", attrs...)
 	}
 }

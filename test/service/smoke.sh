@@ -208,6 +208,11 @@ gpg --no-options --batch --no-autostart --status-fd 1 --verify message.sig messa
 gpg --no-options --batch --no-autostart --decrypt message.gpg | cmp - message
 test -z "$(find "$GNUPGHOME" -name '*.key' -print)"
 test "$(wc -l < prompts)" -eq 1
+grep -q '"operation":"worker.openpgp.policy","outcome":"probe"' server.log
+if grep -Eq '"operation":"worker\.(openpgp|ssh)\.policy","outcome":"failure"' server.log; then
+    echo 'A supported client operation triggered a policy error' >&2
+    exit 1
+fi
 echo 'PASS OpenPGP signing and decryption on the shared unlock'
 
 kill -STOP "$client_pid"

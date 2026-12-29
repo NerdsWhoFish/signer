@@ -75,13 +75,24 @@ func TestReleaseAuditSignals(t *testing.T) {
 		bytes.Count(logs, []byte(`"operation":"gate.unlock","outcome":"failure"`)) != 1 {
 		t.Error("expected one rejection before the PIN and one rejected PIN")
 	}
-	if bytes.Count(logs, []byte(`"operation":"worker.openpgp.policy","outcome":"failure"`)) != 2 ||
-		bytes.Count(logs, []byte(`"operation":"worker.ssh.policy","outcome":"failure"`)) != 1 {
+	if bytes.Count(logs, []byte(`"operation":"worker.openpgp.policy","outcome":"failure"`)) != 5 ||
+		bytes.Count(logs, []byte(`"operation":"worker.ssh.policy","outcome":"failure"`)) != 4 {
 		t.Error("expected separate binding and request denials without counting backend failures")
+	}
+	for _, reason := range []string{
+		"agent_option", "smartcard", "key_list", "key_lookup_miss", "session_bind",
+		"authentication_failed", "binding_denied", "operation_denied", "key_unavailable",
+	} {
+		if !bytes.Contains(logs, []byte(`"reason":"`+reason+`"`)) || !bytes.Contains(traces, []byte(reason)) {
+			t.Errorf("missing reason %q in spans or logs", reason)
+		}
+		if bytes.Contains(metrics, []byte(reason)) {
+			t.Errorf("reason %q became a metric dimension", reason)
+		}
 	}
 	for _, expected := range []string{
 		"gate.handshake", "gate.unlock", "gate.channel", "worker.ssh.policy", "worker.openpgp.policy",
-		"worker.openpgp.lookup", "worker.ssh.sign", "success", "failure",
+		"worker.openpgp.lookup", "worker.ssh.sign", "success", "failure", "probe",
 	} {
 		if !bytes.Contains(logs, []byte(expected)) || !bytes.Contains(traces, []byte(expected)) || !bytes.Contains(metrics, []byte(expected)) {
 			t.Errorf("missing %q from an audit signal", expected)
@@ -238,7 +249,12 @@ func TestTelemetryFixture(t *testing.T) {
 	pgp(ctx, id, sshgate.OpenPGP, struct {
 		io.Reader
 		io.Writer
-	}{strings.NewReader("SETKEYDESC " + requestBody + "\nGETINFO version\nBYE\n"), io.Discard})
+	}{strings.NewReader(strings.Join([]string{
+		"OPTION ttytype=" + requestBody, "OPTION allow-pinentry-notify", "SCD SERIALNO",
+		"HAVEKEY --list=1000", "HAVEKEY " + strings.Repeat("B", 40),
+		"SETKEYDESC " + requestBody, "HAVEKEY --list=1000 extra", "SCD SERIALNO extra",
+		"SIGKEY " + strings.Repeat("B", 40), "GETINFO version", "BYE", "",
+	}, "\n")), io.Discard})
 	dial := func(device ssh.Signer, pin string) (*ssh.Client, error) {
 		return ssh.Dial("tcp", listener.Addr().String(), &ssh.ClientConfig{
 			User: fixtureUser, HostKeyCallback: ssh.FixedHostKey(host.PublicKey()),
@@ -315,6 +331,25 @@ func exerciseAuditWorker(t *testing.T, client *ssh.Client, key ssh.PublicKey, ga
 		Key                   []byte
 	}{make([]byte, 32), 50, requestBody, "ssh-connection", "publickey", 1, ssh.KeyAlgoED25519, key.Marshal()})
 	a := agent.NewClient(stream)
+	bind := ssh.Marshal(struct {
+		Key, Session, Signature []byte
+		Forwarding              bool
+	}{key.Marshal(), make([]byte, 32), []byte(requestBody), false})
+	forward := bytes.Clone(bind)
+	forward[len(forward)-1] = 1
+	for _, probe := range []struct {
+		name string
+		data []byte
+	}{
+		{"session-bind@openssh.com", bind},
+		{"session-bind@openssh.com", forward},
+		{"session-bind@openssh.com", bind[:len(bind)-1]},
+		{requestBody, bind},
+	} {
+		if _, err := a.Extension(probe.name, probe.data); !errors.Is(err, agent.ErrExtensionUnsupported) {
+			t.Fatal("SSH extension was not refused")
+		}
+	}
 	if _, err := a.Sign(key, []byte(requestBody)); err == nil {
 		t.Fatal("signed a disallowed request")
 	}
