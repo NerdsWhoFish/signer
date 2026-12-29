@@ -2,6 +2,18 @@
 
 Use the [CI workflow](../.github/workflows/ci.yml) on the exact release revision. The checks exercise disposable credentials. These tests verify software behavior. They do not establish resistance to extraction by an administrator or constitute a third-party audit.
 
+## Toolchain and dependencies
+
+CI and release builds select the latest Go 1.27 patch. The module requires at least Go 1.27.5.
+Keep both workflows and the application and tools modules in sync when switching Go release lines.
+
+Run `go tool -modfile=.github/tools/go.mod govulncheck ./...` from the repository root.
+CI checks the source on macOS and Linux. GoReleaser also checks each compiled binary before packaging it, including snapshots. These checks need access to the Go vulnerability database.
+Investigate findings before publishing. A binary match can include unreachable code, so use the source scan to check call paths.
+
+Dependabot checks both Go modules, GitHub Actions and Alpine patches weekly.
+Review Alpine release line changes and the pinned GnuPG and CA package versions together. Verify package availability for both Linux architectures before changing the base image.
+
 ## Client and session lifetime
 
 Run `go test -race ./...` on macOS and Linux. Run the [agent fixture](../test/agent/run.sh) on both platforms with a Linux Docker engine for OpenSSH login, signed Git commit and tag verification, push, OpenPGP signing and decryption of preexisting ciphertext. The [service fixture](../test/service/smoke.sh) runs the complete client and server in an isolated Linux container without a fallback agent.

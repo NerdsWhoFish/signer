@@ -1,3 +1,4 @@
+---
 version: 2
 project_name: signer
 
@@ -15,6 +16,11 @@ builds:
     goarch:
       - amd64
       - arm64
+    hooks:
+      # Cross-compiled artifacts still need a host-native scanner.
+      post: >-
+        env -u GOOS -u GOARCH go tool -modfile=.github/tools/go.mod
+        govulncheck -mode=binary "{{ .Path }}"
 
 archives:
   - ids: [signer]
