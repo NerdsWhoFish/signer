@@ -150,10 +150,18 @@ production_values=(
     --set proxyTLS.existingSecret=proxy-server
 )
 helm template fixture charts/signer "${production_values[@]}" > "$scratch/production.yaml"
-pod_spec "$scratch/production.yaml" | jq -e '
-    .nodeSelector["signer.nerdswhofish.com.node-restriction.kubernetes.io/swap-protected"] == "true" and
+memory_guard=$(cat charts/signer/files/check-memory.sh)
+pod_spec "$scratch/production.yaml" | jq -e --arg guard "$memory_guard" '
+    .nodeSelector == null and
     [.initContainers[].name] == ["require-policy","stage-config","unwrap-transit"] and
-    (.containers[0].args[-2:] == ["--proxy-tls-dir","/etc/signer/proxy-tls"])
+    all(.initContainers[1:][];
+        .command == ["/bin/sh","-ec"] and
+        (.args[0] | startswith($guard + "\n\ncheck_memory /proc/swaps /proc/self/mounts /stage /run/signer\n")) and
+        any(.volumeMounts[]; .name == "runtime" and .mountPath == "/run/signer" and .readOnly)) and
+    (.containers[0].command == ["/bin/sh","-ec",
+        ($guard + "\n\ncheck_memory /proc/swaps /proc/self/mounts /etc/signer /run/signer\nexec /usr/bin/signer \"$@\"\n"),
+        "signer-start"]) and
+    (.containers[0].args == ["serve","--config","/etc/signer/server.json","--proxy-tls-dir","/etc/signer/proxy-tls"])
 ' >/dev/null
 for invalid in proxyTLS.existingSecret= transit.enabled=false policy.requireExisting=false \
     proxyTLS.existingSecret=fixture-config proxyTLS.existingSecret=wrapped \
@@ -166,6 +174,8 @@ for invalid in proxyTLS.existingSecret= transit.enabled=false policy.requireExis
     grep -F 'production requires' "$scratch/production-error"
 done
 pod_spec "$scratch/transit.yaml" | jq -e '
+    .containers[0].command == null and
+    all(.initContainers[]; .args[0] | contains("check_memory") | not) and
     .automountServiceAccountToken == false and
     .serviceAccountName == "test-auth" and
     [.initContainers[].name] == ["stage-config","unwrap-transit"] and
@@ -217,6 +227,8 @@ for arch in amd64 arm64; do
     fi
 
     docker run "${runtime[@]}" "$image" help admin > /dev/null
+    docker run "${runtime[@]}" -i --entrypoint /bin/sh "$image" -es -- "$memory_guard" \
+        < .github/scripts/test-memory.sh
     docker run "${runtime[@]}" --entrypoint /bin/sh "$image" -ec '
         test "$(id -u)" = 10001
         test "$(id -g)" = 10001

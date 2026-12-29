@@ -69,12 +69,12 @@ docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
 
 ## Run with Helm
 
-Use the chart from the same tagged source as the image.
-For production use chart 1.3.0 or later with `production: true`. The default preserves standalone configurations and omits the production checks. Provision the following resources before installation.
+Pin the chart revision and the image digest. Chart 1.4.0 targets Signer v1.1.0.
+For production use chart 1.4.0 or later with `production: true`. The default preserves standalone configurations and omits the production checks. Provision the following resources before installation.
 
 - Follow [OpenBao provisioning](key-custody.md#kubernetes-startup-with-openbao-transit). Use a config Secret containing only the three files below and an independent wrapped Secret. Verify that the pepper, host and passphrase paths in `server.json` point at the corresponding files in `/etc/signer`. The chart stages them in memory at startup. Restart the Pod after changes.
 - Provision a separate [proxy TLS Secret](proxy-tls.md). Restrict ingress to the proxy and test that direct SSH and clients without proxy credentials are refused.
-- Follow the [node swap checks](release-checks.md#deployment-acceptance) and label only verified nodes. Without a matching node the Pod remains pending.
+- Verify [paging protection](release-checks.md#deployment-acceptance) on eligible nodes before upgrading. Chart 1.4.0 replaces the node label with startup checks. Active swap, including encrypted swap, or missing `noswap` on either memory volume will block startup. Both images need a POSIX shell and awk.
 - Use a dedicated existing PVC for the policy database.
   Prefer `ReadWriteOncePod` when supported by your storage driver.
   [Prepare the policy](server.md#restore-a-kubernetes-policy-onto-an-empty-claim) in `private/policy.db` with the service UID and GID `10001`.
