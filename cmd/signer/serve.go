@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
@@ -51,16 +52,23 @@ func serveCommand() *cli.Command {
 	return &cli.Command{
 		Name:  "serve",
 		Usage: "Serve the SSH gate and isolated GnuPG worker",
-		Flags: []cli.Flag{&cli.StringFlag{Name: "config", Required: true, Usage: "Private server JSON file"}},
+		Flags: []cli.Flag{
+			&cli.StringFlag{Name: "config", Required: true, Usage: "Private server JSON file"},
+			&cli.StringFlag{Name: "proxy-tls-dir", Usage: "Private TLS files for an authenticated upstream proxy"},
+		},
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			if cmd.NArg() != 0 {
-				return errors.New("serve accepts only --config")
+				return errors.New("serve accepts only --config and --proxy-tls-dir")
+			}
+			proxyTLSDir := cmd.String("proxy-tls-dir")
+			if cmd.IsSet("proxy-tls-dir") && proxyTLSDir == "" {
+				return errors.New("proxy TLS directory must be an absolute path")
 			}
 			cfg, err := loadServer(cmd.String("config"))
 			if err != nil {
 				return err
 			}
-			return cfg.run(ctx)
+			return cfg.run(ctx, proxyTLSDir)
 		},
 	}
 }
@@ -112,7 +120,11 @@ func loadServer(path string) (serverConfig, error) {
 	return cfg, nil
 }
 
-func (cfg serverConfig) run(ctx context.Context) (err error) {
+func (cfg serverConfig) run(ctx context.Context, proxyTLSDir string) (err error) {
+	proxyTLS, err := loadProxyTLS(proxyTLSDir)
+	if err != nil {
+		return err
+	}
 	lifetime := sshgate.DefaultLifetime
 	if cfg.Lifetime != "" {
 		lifetime, err = time.ParseDuration(cfg.Lifetime)
@@ -173,11 +185,26 @@ func (cfg serverConfig) run(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	l, err := net.Listen("tcp", cfg.Listen)
+	l, err := listenServer(cfg.Listen, proxyTLS)
 	if err != nil {
-		return errors.New("cannot listen on configured address")
+		return err
+	}
+	if proxyTLS != nil {
+		slog.Info("signer proxy TLS enabled")
 	}
 	return router.serve(ctx, gate, l, start)
+}
+
+func listenServer(address string, proxyTLS *tls.Config) (net.Listener, error) {
+	l, err := net.Listen("tcp", address)
+	if err != nil {
+		return nil, errors.New("cannot listen on configured address")
+	}
+	if proxyTLS != nil {
+		// TLS handshakes happen on the gate's first I/O, after it sets the deadline.
+		l = tls.NewListener(l, proxyTLS)
+	}
+	return l, nil
 }
 
 func (cfg serverConfig) validateBindings(ids []sshgate.Device, host, pub ssh.PublicKey) error {
