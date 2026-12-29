@@ -42,6 +42,8 @@ func NewSSH(bindings map[sshgate.Device]SSHBinding) (sshgate.ServeAgent, error) 
 	return func(ctx context.Context, id sshgate.Device, ep sshgate.Endpoint, stream io.ReadWriter) {
 		if b, ok := approved[id]; ok && ep == sshgate.SSHAgent {
 			b.serve(ctx, stream)
+		} else {
+			telemetry.Record(ctx, "worker.ssh.policy", time.Now(), false)
 		}
 	}, nil
 }
@@ -65,6 +67,7 @@ func (b SSHBinding) serve(ctx context.Context, stream io.ReadWriter) {
 		}
 		size := binary.BigEndian.Uint32(header[:])
 		if size == 0 || size > maxPacketSize {
+			telemetry.Record(ctx, "worker.ssh.policy", time.Now(), false)
 			return
 		}
 		msg := make([]byte, size)
@@ -109,8 +112,10 @@ func (b SSHBinding) handle(ctx context.Context, msg []byte) []byte {
 					Blob []byte
 				}{signResponse, ssh.Marshal(sig)})
 			}
+			return []byte{failure}
 		}
 	}
+	telemetry.Record(ctx, "worker.ssh.policy", time.Now(), false)
 	return []byte{failure}
 }
 

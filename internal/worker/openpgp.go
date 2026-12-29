@@ -49,6 +49,8 @@ func NewOpenPGP(bindings map[sshgate.Device]OpenPGPBinding) (sshgate.ServeAgent,
 	return func(ctx context.Context, id sshgate.Device, ep sshgate.Endpoint, stream io.ReadWriter) {
 		if w, ok := approved[id]; ok && ep == sshgate.OpenPGP {
 			w.serve(ctx, stream)
+		} else {
+			telemetry.Record(ctx, "worker.openpgp.policy", time.Now(), false)
 		}
 	}, nil
 }
@@ -86,6 +88,9 @@ func (w openPGPWorker) serve(ctx context.Context, stream io.ReadWriter) {
 			return
 		}
 		if reply.code != 0 {
+			if reply.code == assuanForbidden || reply.code == assuanNoSecretKey {
+				telemetry.Record(ctx, "worker.openpgp.policy", time.Now(), false)
+			}
 			selected = openPGPSelection{}
 		}
 		if client.write(reply.wire()) != nil {

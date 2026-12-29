@@ -136,14 +136,14 @@ Keep site-specific GitOps configuration outside this repository.
 
 ## Release checks
 
-See the [v1.0.2 verification record](docs/release-checks.md) for scope, procedures and limitations.
+See the [verification guide](docs/release-checks.md) for scope, procedures and limitations.
 
 - [x] Use disposable keys for integration tests on macOS and Linux.
   Log in to a test SSH server, push to a test remote, verify a signed Git commit and tag, verify a detached OpenPGP signature and decrypt an existing fixture.
 - [x] Prove a second device stays locked.
   Test a wrong PIN, lockout, revoked enrollment, replay and an untrusted server.
   Exercise both the 12-hour default and a shorter configured lifetime under continuous use.
-  Confirm the next request prompts once after expiry, including after sleep or a network change.
+  Confirm one shared prompt after client process suspension across expiry and reconnect after a dropped TCP link.
 - [x] Test malformed agent messages, prohibited commands, wrong keys, backend outages and interrupted requests.
   Check that the client never imports a working private key.
   Test with local fallback agents unavailable.
@@ -153,6 +153,13 @@ See the [v1.0.2 verification record](docs/release-checks.md) for scope, procedur
   Export only to configured destinations.
 - [x] Publish a threat model, security reporting instructions, license, installation and recovery guides.
   Review the enrollment protocol and worker isolation before using real keys.
+
+## Deployment acceptance
+
+Use [disposable credentials on each target](docs/release-checks.md#deployment-acceptance) and record the results separately from CI.
+
+- [ ] Check physical sleep and wake across expiry, then a LAN to VPN handoff before expiry.
+- [ ] Verify runtime mount provenance, paging protection, route isolation and independent recovery on the deployment.
 
 ## Migration and later work
 

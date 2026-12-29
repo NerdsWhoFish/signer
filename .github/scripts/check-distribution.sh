@@ -4,6 +4,34 @@ set -euo pipefail
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
+install_block=$(awk '/^```sh$/ {show=1; next} show && /^```$/ {exit} show' docs/distribution.md)
+(
+    cd "$scratch"
+    archive=signer_fixture_linux_amd64.tar.gz
+    printf 'fixture' > extracted
+    tar -czf "$archive" extracted
+    rm extracted
+    export PATH="$PWD:$PATH"
+    valid=$(shasum -a 256 "$archive")
+    export archive
+    for scenario in signature checksum missing duplicate prefix valid; do
+        ln -sf "$(type -P true)" cosign
+        printf '%s\n' "$valid" > checksums.txt
+        case "$scenario" in
+            signature) ln -sf "$(type -P false)" cosign ;;
+            checksum) printf '%064d  %s\n' 0 "$archive" > checksums.txt ;;
+            missing) : > checksums.txt ;;
+            duplicate) printf '%s\n' "$valid" >> checksums.txt ;;
+            prefix) printf '%s.extra\n' "$valid" > checksums.txt ;;
+        esac
+        if bash -c "$install_block"; then
+            [[ $scenario == valid && $(cat extracted) == fixture ]]
+        else
+            [[ $scenario != valid && ! -e extracted ]]
+        fi
+    done
+)
+
 goreleaser check
 goreleaser release --snapshot --clean --skip=sign
 (cd dist && shasum -a 256 -c checksums.txt)
@@ -35,6 +63,7 @@ require_value policy.existingClaim '' 'policy.existingClaim is required'
 require_value readiness.mode other 'readiness.mode must be tcp or loopback'
 require_value policy.seedSecret fixture-config 'requires config.keys excluding policy.db'
 require_value policy.requireExisting true 'policy.requireExisting must be a boolean'
+require_value production true 'production and transit.enabled must be booleans'
 require_value config.keys '{host}' 'config.keys must include server.json'
 require_value config.keys '{server.json,../host}' 'config.keys must contain flat filenames'
 
@@ -105,7 +134,7 @@ done
 transit_values=(
     "${fixture_values[@]}"
     --set transit.enabled=true
-    --set-string 'config.keys={server.json,working-subkeys.gpg,ssh.pub}'
+    --set 'config.keys={server.json,working-subkeys.gpg,ssh.pub}'
     --set-string transit.address=https://openbao.example.org:8200
     --set-string transit.image=example.org/bao@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
     --set-string transit.caConfigMap=test-ca
@@ -116,6 +145,26 @@ transit_values=(
     --set-string transit.wrappedSecret=wrapped
 )
 helm template fixture charts/signer "${transit_values[@]}" > "$scratch/transit.yaml"
+production_values=(
+    "${transit_values[@]}" --set production=true --set policy.requireExisting=true
+    --set proxyTLS.existingSecret=proxy-server
+)
+helm template fixture charts/signer "${production_values[@]}" > "$scratch/production.yaml"
+pod_spec "$scratch/production.yaml" | jq -e '
+    .nodeSelector["signer.nerdswhofish.com.node-restriction.kubernetes.io/swap-protected"] == "true" and
+    [.initContainers[].name] == ["require-policy","stage-config","unwrap-transit"] and
+    (.containers[0].args[-2:] == ["--proxy-tls-dir","/etc/signer/proxy-tls"])
+' >/dev/null
+for invalid in proxyTLS.existingSecret= transit.enabled=false policy.requireExisting=false \
+    proxyTLS.existingSecret=fixture-config proxyTLS.existingSecret=wrapped \
+    'config.keys={server.json,ssh.pub,working-subkeys.gpg,extra}'; do
+    if helm template fixture charts/signer "${production_values[@]}" --set "$invalid" \
+        > "$scratch/production-error" 2>&1; then
+        echo "Production accepted $invalid" >&2
+        exit 1
+    fi
+    grep -F 'production requires' "$scratch/production-error"
+done
 pod_spec "$scratch/transit.yaml" | jq -e '
     .automountServiceAccountToken == false and
     .serviceAccountName == "test-auth" and

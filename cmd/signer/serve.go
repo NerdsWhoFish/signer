@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/NerdsWhoFish/signer/internal/custody"
+	"github.com/NerdsWhoFish/signer/internal/localipc"
 	"github.com/NerdsWhoFish/signer/internal/policy"
 	"github.com/NerdsWhoFish/signer/internal/sshgate"
 	"github.com/NerdsWhoFish/signer/internal/telemetry"
@@ -33,6 +34,7 @@ type binding struct {
 
 type serverConfig struct {
 	Listen             string         `json:"listen"`
+	RevokeSocket       string         `json:"revoke_socket,omitempty"`
 	Lifetime           string         `json:"lifetime"`
 	PolicyFile         string         `json:"policy_file"`
 	PepperFile         string         `json:"pepper_file"`
@@ -185,6 +187,23 @@ func (cfg serverConfig) run(ctx context.Context, proxyTLSDir string) (err error)
 	if err != nil {
 		return err
 	}
+	if cfg.RevokeSocket != "" {
+		control, err := localipc.Listen(cfg.RevokeSocket)
+		if err != nil {
+			return err
+		}
+		live, cancel := context.WithCancel(ctx)
+		stopped := make(chan error, 1)
+		go func() {
+			stopped <- serveRevocations(live, control, store.Revoke)
+			cancel()
+		}()
+		defer func() {
+			cancel()
+			err = errors.Join(err, control.Close(), <-stopped)
+		}()
+		ctx = live
+	}
 	l, err := listenServer(cfg.Listen, proxyTLS)
 	if err != nil {
 		return err
@@ -320,8 +339,8 @@ func (r *workers) dispatch(ctx context.Context, id sshgate.Device, ep sshgate.En
 	defer cancel()
 	stop := context.AfterFunc(g.ctx, func() {
 		cancel()
-		if closer, ok := stream.(io.Closer); ok {
-			_ = closer.Close()
+		if transport, ok := stream.(interface{ Interrupt() }); ok {
+			transport.Interrupt()
 		}
 	})
 	defer stop()

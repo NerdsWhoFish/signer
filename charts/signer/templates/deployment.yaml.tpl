@@ -18,6 +18,20 @@
 {{- fail "policy.requireExisting requires config.keys excluding policy.db" -}}
 {{- end -}}
 {{- $bao := .Values.transit -}}
+{{- if not (and (kindIs "bool" .Values.production) (kindIs "bool" $bao.enabled)) -}}
+{{- fail "production and transit.enabled must be booleans" -}}
+{{- end -}}
+{{- if .Values.production -}}
+{{- if not (and $proxy $bao.enabled $requirePolicy) -}}
+{{- fail "production requires proxyTLS.existingSecret, transit.enabled and policy.requireExisting" -}}
+{{- end -}}
+{{- if or (eq $proxy $config) (eq $proxy $bao.wrappedSecret) -}}
+{{- fail "production requires a dedicated proxy TLS Secret" -}}
+{{- end -}}
+{{- if not (and (eq (len $keys) 3) (has "ssh.pub" $keys) (has "working-subkeys.gpg" $keys) (has "server.json" $keys)) -}}
+{{- fail "production requires exactly server.json, ssh.pub and working-subkeys.gpg in config.keys" -}}
+{{- end -}}
+{{- end -}}
 {{- if $bao.enabled -}}
 {{- if not (regexMatch "^https://[a-zA-Z0-9.-]+(:[0-9]+)?$" $bao.address) -}}
 {{- fail "transit.address must be an HTTPS origin" -}}
@@ -64,6 +78,10 @@ spec:
         {{- include "signer.selector" . | nindent 8 }}
     spec:
       automountServiceAccountToken: false
+      {{- if .Values.production }}
+      nodeSelector:
+        signer.nerdswhofish.com.node-restriction.kubernetes.io/swap-protected: "true"
+      {{- end }}
       {{- if $bao.enabled }}
       serviceAccountName: {{ required "transit.serviceAccount is required" $bao.serviceAccount | quote }}
       {{- end }}

@@ -60,7 +60,7 @@ Every device in the policy database must have exactly one matching permission en
 Omitted permissions default to false.
 The SSH permission covers both authentication and Git SSH signatures.
 The other two permissions control OpenPGP signing and decryption independently.
-Update the configuration and database together while stopped.
+Update the configuration and database together while stopped, except for [live revocation](#revoke-a-device).
 Omitting the session lifetime selects 12 hours.
 
 Run `signer serve --config /etc/signer/server.json` in the foreground.
@@ -75,7 +75,8 @@ Startup verifies the key material before accepting a connection.
 Unexpected GnuPG exit stops the service.
 Use a supervisor that stops the whole process group on failure.
 The service prepares a fresh worker after 23 hours to stay within GnuPG's 24-hour cache lifetime.
-The handoff closes existing agent channels and does not extend the device's unlock.
+The handoff can disconnect transports with active agent channels.
+Reconnects retain the original unlock deadline.
 Retry interrupted requests from the application.
 A service restart drops every unlock.
 
@@ -89,12 +90,35 @@ Use the [recovery procedure](key-custody.md#back-up-and-restore) before admittin
 
 ## Revoke a device
 
-The deployed CLI uses offline policy administration. Stop the Signer service first and confirm the process has released the database. For Kubernetes, use the deployment's maintenance controls to keep Signer stopped throughout the change, including while GitOps reconciles. Existing Signer unlocks end when the service stops.
-
-Revoke the device with the original pepper and confirm the binding is gone.
+For live revocation on Linux or macOS, set `"revoke_socket": "/var/lib/signer/revoke.sock"` in `server.json` before startup.
+Use a writable directory owned by the service UID with mode 0700.
+The option is absent by default and requires a server and CLI built with the new command after v1.0.2.
+Every local process with that UID and socket access can revoke devices. Keep the socket private and never forward it.
+The [socket recovery rules](../README.md#run-the-workstation-client) also apply to this listener.
+Run as the service UID using the exact approved username and full SSH device fingerprint.
 
 ```sh
-signer admin --db "$DB" --pepper-file "$PEPPER_FILE" revoke "$USER" "$FINGERPRINT"
+signer revoke --socket /var/lib/signer/revoke.sock alice "$FINGERPRINT"
+```
+
+The gate disconnects the target and retains other devices' sessions.
+Success confirms the database write.
+Remove the revoked binding from the source configuration and back up the new policy immediately.
+A stale binding prevents the next startup. Stop the service if no bindings remain.
+If the command fails, treat revocation as unconfirmed even if the device disconnected.
+
+### Offline fallback
+
+If the socket is disabled or revocation is unconfirmed, stop Signer and confirm the process has released the database.
+For Kubernetes, keep Signer stopped throughout the change, including while GitOps reconciles.
+Existing Signer unlocks end when the service stops.
+
+Set `DEVICE_USER` to the enrolled account name and `FINGERPRINT` to the full device fingerprint.
+List devices with the original pepper. Revoke the device if still present and confirm the binding is gone.
+
+```sh
+signer admin --db "$DB" --pepper-file "$PEPPER_FILE" devices
+signer admin --db "$DB" --pepper-file "$PEPPER_FILE" revoke "$DEVICE_USER" "$FINGERPRINT"
 signer admin --db "$DB" --pepper-file "$PEPPER_FILE" devices
 ```
 

@@ -12,11 +12,13 @@ import (
 
 	"github.com/NerdsWhoFish/signer/internal/sshgate"
 	"github.com/NerdsWhoFish/signer/internal/workstation"
+	"golang.org/x/crypto/ssh"
 )
 
 func (f *fixture) workstation(prompts *atomic.Int32) workstation.Config {
 	return workstation.Config{
-		Address: f.addr, User: f.id.User, HostKey: f.host.PublicKey(), Device: f.key,
+		Address: f.addr, User: f.id.User, HostKey: f.host.PublicKey(),
+		Device: func(context.Context) (ssh.Signer, error) { return f.key, nil },
 		Prompt: func(context.Context) ([]byte, error) {
 			prompts.Add(1)
 			return []byte("fixture"), nil
@@ -158,7 +160,8 @@ func TestClientRejectsBeforePIN(t *testing.T) {
 		case "host":
 			cfg.HostKey = f.second.PublicKey()
 		case "device":
-			cfg.Device, _ = signer(t)
+			other, _ := signer(t)
+			cfg.Device = func(context.Context) (ssh.Signer, error) { return other, nil }
 		case "path":
 			ep = "/tmp/arbitrary"
 		}

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -70,14 +71,26 @@ func TestReleaseAuditSignals(t *testing.T) {
 	defer mu.Unlock()
 	traces, metrics := signals["/collector/v1/traces"], signals["/collector/v1/metrics"]
 	assertAbsent(t, logs, traces, metrics)
-	for _, expected := range []string{"gate.unlock", "gate.channel", "worker.ssh.sign", "success", "failure"} {
+	if bytes.Count(logs, []byte(`"operation":"gate.handshake","outcome":"failure"`)) != 2 ||
+		bytes.Count(logs, []byte(`"operation":"gate.unlock","outcome":"failure"`)) != 1 {
+		t.Error("expected one rejection before the PIN and one rejected PIN")
+	}
+	if bytes.Count(logs, []byte(`"operation":"worker.openpgp.policy","outcome":"failure"`)) != 2 ||
+		bytes.Count(logs, []byte(`"operation":"worker.ssh.policy","outcome":"failure"`)) != 1 {
+		t.Error("expected separate binding and request denials without counting backend failures")
+	}
+	for _, expected := range []string{
+		"gate.handshake", "gate.unlock", "gate.channel", "worker.ssh.policy", "worker.openpgp.policy",
+		"worker.openpgp.lookup", "worker.ssh.sign", "success", "failure",
+	} {
 		if !bytes.Contains(logs, []byte(expected)) || !bytes.Contains(traces, []byte(expected)) || !bytes.Contains(metrics, []byte(expected)) {
 			t.Errorf("missing %q from an audit signal", expected)
 		}
 	}
 	for _, expected := range []string{
+		`"operation":"gate.handshake","outcome":"success"`,
+		`"operation":"worker.openpgp.lookup","outcome":"failure"`,
 		`"operation":"gate.unlock","outcome":"success"`,
-		`"operation":"gate.unlock","outcome":"failure"`,
 		`"operation":"worker.ssh.sign","outcome":"failure"`,
 		`"operation":"gate.channel","outcome":"success"`,
 	} {
@@ -201,16 +214,32 @@ func TestTelemetryFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = listener.Close() }()
+	rejected := make(chan struct{}, 2)
 	go func() {
 		for {
 			conn, err := listener.Accept()
 			if err != nil {
 				return
 			}
-			go func() { _ = gate.ServeConn(ctx, conn) }()
+			go func() {
+				if gate.ServeConn(ctx, conn) != nil {
+					rejected <- struct{}{}
+				}
+			}()
 		}
 	}()
-	dial := func(pin string) (*ssh.Client, error) {
+	pgp, err := worker.NewOpenPGP(map[sshgate.Device]worker.OpenPGPBinding{
+		id: {Socket: filepath.Join(t.TempDir(), backendPath), Signing: strings.Repeat("A", 40)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgp(ctx, sshgate.Device{}, sshgate.OpenPGP, new(bytes.Buffer))
+	pgp(ctx, id, sshgate.OpenPGP, struct {
+		io.Reader
+		io.Writer
+	}{strings.NewReader("SETKEYDESC " + requestBody + "\nGETINFO version\nBYE\n"), io.Discard})
+	dial := func(device ssh.Signer, pin string) (*ssh.Client, error) {
 		return ssh.Dial("tcp", listener.Addr().String(), &ssh.ClientConfig{
 			User: fixtureUser, HostKeyCallback: ssh.FixedHostKey(host.PublicKey()),
 			Timeout: 2 * time.Second, Auth: []ssh.AuthMethod{
@@ -220,11 +249,22 @@ func TestTelemetryFixture(t *testing.T) {
 			},
 		})
 	}
-	if client, err := dial(rejectedPIN); err == nil {
+	if client, err := dial(host, acceptedPIN); err == nil {
+		_ = client.Close()
+		t.Fatal("unapproved device accepted")
+	}
+	if client, err := dial(device, rejectedPIN); err == nil {
 		_ = client.Close()
 		t.Fatal("bad PIN accepted")
 	}
-	client, err := dial(acceptedPIN)
+	for range 2 {
+		select {
+		case <-rejected:
+		case <-time.After(3 * time.Second):
+			t.Fatal("rejected handshake did not finish")
+		}
+	}
+	client, err := dial(device, acceptedPIN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +314,11 @@ func exerciseAuditWorker(t *testing.T, client *ssh.Client, key ssh.PublicKey, ga
 		Algorithm             string
 		Key                   []byte
 	}{make([]byte, 32), 50, requestBody, "ssh-connection", "publickey", 1, ssh.KeyAlgoED25519, key.Marshal()})
-	if _, err := agent.NewClient(stream).Sign(key, auth); err == nil {
+	a := agent.NewClient(stream)
+	if _, err := a.Sign(key, []byte(requestBody)); err == nil {
+		t.Fatal("signed a disallowed request")
+	}
+	if _, err := a.Sign(key, auth); err == nil {
 		t.Fatal("signed without a backend")
 	}
 	if err := stream.CloseWrite(); err != nil {

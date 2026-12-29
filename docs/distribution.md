@@ -9,15 +9,26 @@ Use v1.0.2 or later for the [reviewed deployment](release-checks.md).
 Download the archive for your operating system and architecture from the [release page](https://github.com/NerdsWhoFish/signer/releases).
 Download `checksums.txt` and `checksums.txt.sigstore.json` from the same release.
 Verify the checksum signature with Cosign 3, then check the downloaded archive.
-Set `archive` to the downloaded filename before running these commands.
+Work in a new private directory containing just those downloads. Set `archive` to the archive basename.
 
 ```sh
+(
+case "$archive" in
+  *[!a-zA-Z0-9_.-]*|'') exit 1 ;;
+  signer_*.tar.gz) ;;
+  *) exit 1 ;;
+esac
 cosign verify-blob checksums.txt \
   --bundle checksums.txt.sigstore.json \
   --certificate-identity 'https://github.com/NerdsWhoFish/signer/.github/workflows/release.yml@refs/heads/main' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
-grep -F "  $archive" checksums.txt | shasum -a 256 -c
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com &&
+digest=$(awk -v file="$archive" '
+  $2 == file { n++; if (NF == 2 && length($1) == 64 && $1 ~ /^[0-9a-f]+$/) hash=$1 }
+  END { if (n != 1 || !hash) exit 1; print hash }
+' checksums.txt) &&
+printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 -c &&
 tar -xzf "$archive"
+)
 ```
 
 Stable releases also update the [Nerds Who Fish tap](https://github.com/NerdsWhoFish/homebrew-tap).
@@ -59,15 +70,14 @@ docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
 ## Run with Helm
 
 Use the chart from the same tagged source as the image.
-Provision the Secret and PVC in the target namespace before installing `charts/signer`.
+For production use chart 1.3.0 or later with `production: true`. The default preserves standalone configurations and omits the production checks. Provision the following resources before installation.
 
-- Put `server.json` and its referenced private files in an existing Secret.
-  Use flat filenames and configure the server to read them under `/etc/signer`.
-  The chart copies these files into a private memory-backed volume with mode `0600` at Pod startup.
-  Restart the Pod to pick up Secret changes.
+- Follow [OpenBao provisioning](key-custody.md#kubernetes-startup-with-openbao-transit). Use a config Secret containing only the three files below and an independent wrapped Secret. Verify that the pepper, host and passphrase paths in `server.json` point at the corresponding files in `/etc/signer`. The chart stages them in memory at startup. Restart the Pod after changes.
+- Provision a separate [proxy TLS Secret](proxy-tls.md). Restrict ingress to the proxy and test that direct SSH and clients without proxy credentials are refused.
+- Follow the [node swap checks](release-checks.md#deployment-acceptance) and label only verified nodes. Without a matching node the Pod remains pending.
 - Use a dedicated existing PVC for the policy database.
   Prefer `ReadWriteOncePod` when supported by your storage driver.
-  Prepare its directory for UID and GID `10001` with mode `0700`.
+  [Prepare the policy](server.md#restore-a-kubernetes-policy-onto-an-empty-claim) in `private/policy.db` with the service UID and GID `10001`.
   The chart leaves policy permissions under the operator's control.
 - Point the server config at TCP `0.0.0.0:2222`, the database under `/var/lib/signer`, and the worker runtime directory under `/run/signer`.
   The chart mounts the runtime directory in memory and creates a ClusterIP Service.
@@ -75,19 +85,40 @@ Provision the Secret and PVC in the target namespace before installing `charts/s
 
 Set `IMAGE_DIGEST` to the release image's OCI index digest, including the `sha256:` prefix.
 The same reference selects either Linux architecture.
+Save the following as `production.yaml`. Replace the example names and digest with provisioned values.
+
+```yaml
+production: true
+config:
+  existingSecret: signer-config
+  keys: [server.json, working-subkeys.gpg, ssh.pub]
+policy:
+  existingClaim: signer-policy
+  requireExisting: true
+proxyTLS:
+  existingSecret: signer-proxy
+transit:
+  enabled: true
+  address: https://openbao.example.org:8200
+  image: "registry.example.org/bao@sha256:REPLACE_WITH_DIGEST"
+  caConfigMap: signer-bao-ca
+  serviceAccount: signer
+  audience: signer
+  role: signer
+  key: signer
+  wrappedSecret: signer-wrapped
+```
 
 ```sh
 helm upgrade --install signer ./charts/signer --namespace signer \
-  --set-string "image.digest=$IMAGE_DIGEST" \
-  --set-string config.existingSecret=signer-config \
-  --set-string policy.existingClaim=signer-policy
+  -f production.yaml --set-string "image.digest=$IMAGE_DIGEST"
 ```
 
 The chart uses one replica and replaces the old Pod before starting the new one.
 For offline policy administration, stop the Deployment before opening its database.
 An upgrade or Pod restart requires users to unlock again.
 
-### Optional first boot
+### Disposable first boot outside the production profile
 
 By default Signer opens the existing database at the claim root.
 For a new, empty claim, set `policy.seedSecret` to a Secret containing a provisioned `policy.db`.

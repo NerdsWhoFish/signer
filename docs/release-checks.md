@@ -1,4 +1,4 @@
-# Signer v1.0.2 release verification
+# Signer release verification
 
 Use the [CI workflow](../.github/workflows/ci.yml) on the exact release revision. The checks exercise disposable credentials. These tests verify software behavior. They do not establish resistance to extraction by an administrator or constitute a third-party audit.
 
@@ -12,7 +12,13 @@ The [transport tests](../internal/sshgate/server_test.go) also exercise a short 
 
 ## Enrollment and worker review
 
-The gate requires a verified device proof before prompting. The [policy store tests](../internal/policy/store_test.go) cover bad PINs, persistent lockouts and revocation across restart. The offline admin CLI needs exclusive access. The service fixture verifies that a stale binding after revocation prevents restart. Reconcile revocations before [restoring policy](server.md#restore-a-kubernetes-policy-onto-an-empty-claim). Use `policy.requireExisting` after provisioning to prevent accidental reseeding.
+The gate requires a verified device proof before prompting.
+The [policy store tests](../internal/policy/store_test.go) cover bad PINs, persistent lockouts and revocation across restart.
+The [service fixture](../test/service/smoke.sh) exercises selective live revocation, refusal of stale bindings and restoration of an older policy after applying subsequent revocations offline.
+The retained device must unlock again before decrypting preexisting ciphertext.
+The chart checks policy file layout and permissions.
+Operators must verify freshness when [restoring policy](server.md#restore-a-kubernetes-policy-onto-an-empty-claim).
+Use `policy.requireExisting` after provisioning to prevent accidental reseeding.
 
 The [custody fixture](../test/custody/run.sh) checks the protected export and identity pins. [Worker tests](../internal/worker) cover prohibited commands, malformed input, incorrect keys, cancellation and an unavailable backend. Only the two filtered endpoints are exposed. Under the [threat model](threat-model.md), processes running as the workstation user can use unlocked sockets, and workload administrators can access live subkeys. Keep the runtime in memory, disable or encrypt swap, and test [proxy authentication](proxy-tls.md) from an unauthorized network peer.
 
@@ -21,3 +27,24 @@ The [custody fixture](../test/custody/run.sh) checks the protected export and id
 The [telemetry tests](../internal/telemetry) cover trace and log correlation, bounded operation outcomes, sensitive inputs, exporter failures and refusal to follow redirects. Check the actual collector for correlated logs, metrics, traces and exporter errors before cutover. See [telemetry configuration](telemetry.md).
 
 The [distribution checks](../.github/scripts/check-distribution.sh) render the chart, exercise recovery guards, and compare the Linux binaries to the amd64 and arm64 images. Verify signed archives using the [installation guide](distribution.md). Keep a tested recovery path until the original identities and old ciphertext work through the new service.
+
+## Deployment acceptance
+
+Record the build, OS, date and result for each target with disposable keys.
+CI cannot establish these properties on your devices.
+
+1. Unlock on the LAN with a short configured lifetime and put the physical workstation to sleep across expiry.
+   After wake, request SSH and OpenPGP operations concurrently and confirm one fresh PIN prompt.
+2. Unlock again and switch from LAN to an off-site WireGuard connection before expiry.
+   Verify access resumes without a prompt, then repeat both requests just after the original deadline and confirm one prompt.
+3. Check the effective route through the [authenticated proxy](proxy-tls.md), attempt a direct connection from another workload and confirm refusal.
+   Rehearse recovery on an isolated copy with the independently stored Transit material, policy backup, subsequent revocations and original public pins.
+4. On Linux, verify the worker and staged input mounts use tmpfs.
+   On every eligible host check the active swap devices and confirm swap is disabled or every backing device uses encryption.
+   Record the evidence and recheck after configuration changes.
+   For the production chart, use the [Node authorizer and NodeRestriction admission plugin](https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/#node-isolation-restriction).
+   Only a trusted administrator should set `signer.nerdswhofish.com.node-restriction.kubernetes.io/swap-protected=true` after verification.
+   The selector relies on that attestation. Drain workloads and remove the label before changing paging policy.
+5. macOS client CI does not test a macOS worker.
+   Before using one, independently confirm a private RAM-backed runtime mount, protected paging and compatible GnuPG behavior with disposable keys.
+   The Darwin worker checks ownership and permissions only.

@@ -49,21 +49,16 @@ func runClient(ctx context.Context, cmd *cli.Command) (err error) {
 	if err != nil {
 		return err
 	}
-	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", path)
+	if ssh.FingerprintSHA256(host) == ssh.FingerprintSHA256(pub) {
+		return errors.New("host and device keys must be distinct")
+	}
+	device := func(ctx context.Context) (ssh.Signer, error) {
+		return openDevice(ctx, path, pub)
+	}
+	probe, closeProbe := context.WithCancel(ctx)
+	_, err = device(probe)
+	closeProbe()
 	if err != nil {
-		return errors.New("cannot connect to the device agent")
-	}
-	defer func() { _ = conn.Close() }()
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		return err
-	}
-	device, err := selectDevice(agent.NewClient(conn), pub)
-	if err != nil {
-		return err
-	}
-	if err := conn.SetDeadline(time.Time{}); err != nil {
 		return err
 	}
 	c, err := workstation.New(workstation.Config{
@@ -75,6 +70,20 @@ func runClient(ctx context.Context, cmd *cli.Command) (err error) {
 	}
 	defer func() { err = errors.Join(err, c.Close()) }()
 	return c.Serve(ctx, cmd.String("ssh-socket"), cmd.String("pgp-socket"))
+}
+
+// Agent signers retain their socket. Scope it to one proof, including the
+// signature response, so a restarted agent is picked up on reconnect.
+func openDevice(ctx context.Context, path string, pub ssh.PublicKey) (ssh.Signer, error) {
+	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", path)
+	if err != nil {
+		return nil, errors.New("cannot connect to the device agent")
+	}
+	context.AfterFunc(ctx, func() { _ = conn.Close() })
+	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		return nil, err
+	}
+	return selectDevice(agent.NewClient(conn), pub)
 }
 
 func selectDevice(a agent.Agent, pub ssh.PublicKey) (ssh.Signer, error) {

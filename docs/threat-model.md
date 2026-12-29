@@ -35,7 +35,8 @@ Expiry cannot undo an earlier signature, terminate an authenticated downstream S
 
 ## Loss, rotation and recovery
 
-1. Isolate a suspect workstation and stop the service if immediate containment is required.
+1. Isolate a suspect workstation and [revoke its device](server.md#revoke-a-device) through the service account's private local socket.
+   Stop the service immediately if the socket is unavailable or revocation cannot be confirmed.
 2. Remove the enrollment from the authoritative policy store and reconcile every server-side binding.
    Verify the old credential fails before admitting a replacement.
 3. Treat compromise of the service host, runtime or independent recovery secret as potential exposure of working keys.
