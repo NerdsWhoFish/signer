@@ -49,6 +49,37 @@ func TestRecoverSocket(t *testing.T) {
 	}
 }
 
+func TestOrphanedLock(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "orphan-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	path := filepath.Join(dir, "agent")
+	name := path + ".signer-lock"
+	for _, data := range []string{"", "signer-v1 123 456\n"} {
+		if err := os.WriteFile(name, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		l, err := Listen(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := l.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(name, []byte("foreign"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Listen(path); err == nil {
+		t.Fatal("accepted a foreign sidecar")
+	}
+	if data, err := os.ReadFile(name); err != nil || string(data) != "foreign" {
+		t.Fatal("changed a foreign sidecar")
+	}
+}
+
 func TestSocketOwnership(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "socket-")
 	if err != nil {

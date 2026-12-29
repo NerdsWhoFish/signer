@@ -38,15 +38,19 @@ func TestHiddenPrompt(t *testing.T) {
 	}
 }
 
-type stalledAgent struct {
+type proofAgent struct {
 	agent.Agent
 	request chan struct{}
 	release chan struct{}
+	proofs  atomic.Int32
 }
 
-func (s stalledAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature, error) {
-	close(s.request)
-	<-s.release
+func (s *proofAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature, error) {
+	s.proofs.Add(1)
+	if s.request != nil {
+		close(s.request)
+		<-s.release
+	}
 	return s.Agent.Sign(key, data)
 }
 
@@ -88,29 +92,34 @@ func TestClientCLI(t *testing.T) {
 		t.Fatal("fell back to an unrelated key")
 	}
 	devicePath := filepath.Join(dir, "agent")
-	startAgent := func(a agent.Agent) net.Listener {
+	startAgent := func(a agent.Agent) func() {
 		t.Helper()
 		l, err := net.Listen("unix", devicePath)
 		if err != nil {
 			t.Fatal(err)
 		}
+		done := make(chan struct{})
 		go func() {
+			defer close(done)
 			for {
 				c, err := l.Accept()
 				if err != nil {
 					return
 				}
-				go func() {
-					defer func() { _ = c.Close() }()
-					_ = agent.ServeAgent(a, c)
-				}()
+				defer func() { _ = c.Close() }()
+				go func() { _ = agent.ServeAgent(a, c) }()
 			}
 		}()
-		return l
+		shutdown := func() {
+			_ = l.Close()
+			<-done
+		}
+		t.Cleanup(shutdown)
+		return shutdown
 	}
-	stalled := stalledAgent{keyring, make(chan struct{}), make(chan struct{})}
+	stalled := &proofAgent{Agent: keyring, request: make(chan struct{}), release: make(chan struct{})}
 	defer close(stalled.release)
-	l := startAgent(stalled)
+	stopStalled := startAgent(stalled)
 	proof, interrupt := context.WithCancel(ctx)
 	defer interrupt()
 	signer, err := openDevice(proof, devicePath, device.PublicKey())
@@ -136,9 +145,9 @@ func TestClientCLI(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("device proof ignored cancellation")
 	}
-	_ = l.Close()
-	l = startAgent(keyring)
-	defer func() { _ = l.Close() }()
+	stopStalled()
+	stopOriginal := startAgent(keyring)
+	replacement := &proofAgent{Agent: keyring}
 
 	var prompts atomic.Int32
 	gate, err := sshgate.New(host, 0, []sshgate.Device{id},
@@ -188,8 +197,8 @@ func TestClientCLI(t *testing.T) {
 		ep := sshgate.SSHAgent
 		if i == 1 {
 			ep = sshgate.OpenPGP
-			_ = l.Close()
-			l = startAgent(keyring)
+			stopOriginal()
+			startAgent(replacement)
 			_ = (<-first).Close()
 		}
 		for {
@@ -210,6 +219,9 @@ func TestClientCLI(t *testing.T) {
 			case <-time.After(10 * time.Millisecond):
 			}
 		}
+	}
+	if replacement.proofs.Load() != 1 {
+		t.Fatal("replacement agent did not sign exactly one proof")
 	}
 	if prompts.Load() != 1 {
 		t.Fatal("reconnect failed to resume the existing unlock")

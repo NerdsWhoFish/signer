@@ -13,7 +13,7 @@ The tests cover reconnects, lock, revocation and channel restrictions.
 On Linux and macOS they also exercise the installed OpenSSH client when available.
 
 The [device policy store](adr/0002-persist-device-policy.md) supplies persistent approvals, PIN verification and per-device and per-account lockouts.
-The operator CLI works offline.
+Operators manage accounts offline and can enable local revocation while serving.
 The internal SSH worker handler binds each approved device to one Ed25519 public key and an operator-selected GnuPG socket.
 It lists only that key and verifies the worker's signature before returning it.
 It accepts SSH public key authentication and Git SSH signatures with SHA-256 or SHA-512 digests.
@@ -62,7 +62,9 @@ The optional `--pgp-socket` must point at an unused socket path in a separate ow
 Keep the normal keyring untouched and disable local agent autostart when testing.
 Signer reopens the device agent at the same path for each proof.
 After a crash it can reclaim a stale socket identified by its adjacent `.signer-lock` file.
-If a path is occupied or unrecognized, stop and identify its owner before cleaning up. Never remove another agent's socket.
+A crash between binding and recording the socket identity can leave an unrecognized socket.
+If startup refuses the path, stop the supervisor and verify ownership and the absence of a listener before removing any confirmed Signer leftovers.
+Never remove another agent's socket.
 
 ## Manage device approvals
 

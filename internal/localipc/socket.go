@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sync"
 	"syscall"
 	"time"
@@ -56,6 +57,8 @@ func marker(info os.FileInfo) string {
 	return fmt.Sprintf("signer-v1 %d %d\n", stat.Dev, stat.Ino)
 }
 
+var markerFormat = regexp.MustCompile(`^signer-v1 -?[0-9]+ [0-9]+\n$`)
+
 // Only reclaim a previous Signer socket. Neither a missing listener nor
 // ownership by our UID is sufficient to identify a foreign agent's socket.
 func reclaim(path string, lock *os.File) error {
@@ -65,6 +68,10 @@ func reclaim(path string, lock *os.File) error {
 		return err
 	}
 	old, err := os.Lstat(path)
+	// A crash before bind or after unlink can leave only the locked file.
+	if errors.Is(err, os.ErrNotExist) && (len(data) == 0 || markerFormat.Match(data)) {
+		return nil
+	}
 	if err != nil || old.Mode()&os.ModeSocket == 0 || !owned(old) || string(data) != marker(old) {
 		return refuse
 	}

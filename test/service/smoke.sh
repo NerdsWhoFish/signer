@@ -247,6 +247,17 @@ wait_for test -S /work/second.sock
 SSH_AUTH_SOCK=/work/second.sock list_identity
 test "$(wc -l < prompts)" -eq 4
 signer revoke --socket /work/revoke.sock fixture "$second_fingerprint"
+if signer revoke --socket /work/revoke.sock fixture "$second_fingerprint" 2>duplicate.log; then
+    echo 'Duplicate revocation was acknowledged' >&2
+    exit 1
+fi
+grep -q 'revocation unconfirmed' duplicate.log
+grep -q '"operation":"admin.revoke","outcome":"success"' server.log
+grep -q '"operation":"admin.revoke","outcome":"failure"' server.log
+if grep -qF -e "$second_fingerprint" -e fixture server.log duplicate.log; then
+    echo 'Device identity leaked in diagnostics' >&2
+    exit 1
+fi
 refuse_second() {
     if SSH_AUTH_SOCK=/work/second.sock ssh-add -L >/dev/null 2>&1; then
         echo 'Revoked device still had access' >&2
