@@ -50,7 +50,7 @@ func NewOpenPGP(bindings map[sshgate.Device]OpenPGPBinding) (sshgate.ServeAgent,
 		if w, ok := approved[id]; ok && ep == sshgate.OpenPGP {
 			w.serve(ctx, stream)
 		} else {
-			telemetry.Record(ctx, "worker.openpgp.policy", time.Now(), false)
+			telemetry.Record(ctx, "worker.openpgp.policy", time.Now(), telemetry.BindingDenied)
 		}
 	}, nil
 }
@@ -88,15 +88,19 @@ func (w openPGPWorker) serve(ctx context.Context, stream io.ReadWriter) {
 			return
 		}
 		if reply.code != 0 {
-			if reply.code == assuanForbidden || reply.code == assuanNoSecretKey {
-				telemetry.Record(ctx, "worker.openpgp.policy", time.Now(), false)
-			}
 			selected = openPGPSelection{}
 		}
 		if client.write(reply.wire()) != nil {
 			return
 		}
 	}
+}
+
+// Record local refusals at their source. Backend replies can carry the same
+// Assuan codes and are already recorded by exchange.
+func refuseOpenPGP(ctx context.Context, code uint64, result telemetry.Result) assuanReply {
+	telemetry.Record(ctx, "worker.openpgp.policy", time.Now(), result)
+	return assuanReply{code: code}
 }
 
 func (w openPGPWorker) request(client assuanPeer, line string, selected *openPGPSelection) (assuanReply, error) {
@@ -119,6 +123,15 @@ func (w openPGPWorker) request(client assuanPeer, line string, selected *openPGP
 		if line == "OPTION agent-awareness=2.1.0" {
 			return assuanReply{}, nil
 		}
+		option, value, _ := strings.Cut(arg, "=")
+		if line == "OPTION allow-pinentry-notify" ||
+			((option == "ttyname" || option == "ttytype") && value != "" && !strings.ContainsAny(value, " \t")) {
+			return refuseOpenPGP(ctx, assuanForbidden, telemetry.AgentOptionProbe), nil
+		}
+	case "SCD":
+		if line == "SCD SERIALNO" {
+			return refuseOpenPGP(ctx, assuanForbidden, telemetry.SmartcardProbe), nil
+		}
 	case "HAVEKEY":
 		return w.haveKeys(ctx, arg), nil
 	case "KEYINFO", "SIGKEY", "SETKEY":
@@ -127,7 +140,10 @@ func (w openPGPWorker) request(client assuanPeer, line string, selected *openPGP
 		}
 		grip := strings.ToUpper(arg)
 		if role := w.grips[grip]; role == "" || (command != "KEYINFO" && role != command) {
-			return assuanReply{code: assuanNoSecretKey}, nil
+			if command == "KEYINFO" {
+				return refuseOpenPGP(ctx, assuanNoSecretKey, telemetry.KeyLookupMiss), nil
+			}
+			return refuseOpenPGP(ctx, assuanNoSecretKey, telemetry.KeyUnavailable), nil
 		}
 		if command == "KEYINFO" {
 			return w.exchange(ctx, assuanJob{command: "KEYINFO " + grip, kind: assuanKeyInfo, grip: grip}), nil
@@ -149,30 +165,37 @@ func (w openPGPWorker) request(client assuanPeer, line string, selected *openPGP
 		*selected = openPGPSelection{}
 		return w.useKey(client, line, selection)
 	}
-	return assuanReply{code: assuanForbidden}, nil
+	return refuseOpenPGP(ctx, assuanForbidden, telemetry.OperationDenied), nil
 }
 
 func (w openPGPWorker) haveKeys(ctx context.Context, arg string) assuanReply {
 	var approved []string
 	// The extra socket rejects --list. Stock GnuPG falls back to explicit
 	// keygrips, which can include both the offline primary and working subkeys.
-	for _, token := range strings.Fields(arg) {
+	if arg == "--list" || arg == "--list=1000" {
+		return refuseOpenPGP(ctx, assuanForbidden, telemetry.KeyListProbe)
+	}
+	tokens := strings.Fields(arg)
+	for _, token := range tokens {
 		if !validOpenPGPHex(token, 20) {
-			return assuanReply{code: assuanForbidden}
+			return refuseOpenPGP(ctx, assuanForbidden, telemetry.OperationDenied)
 		}
 		if grip := strings.ToUpper(token); w.grips[grip] != "" {
 			approved = append(approved, grip)
 		}
 	}
 	if len(approved) == 0 {
-		return assuanReply{code: assuanNoSecretKey}
+		if len(tokens) == 0 {
+			return refuseOpenPGP(ctx, assuanNoSecretKey, telemetry.OperationDenied)
+		}
+		return refuseOpenPGP(ctx, assuanNoSecretKey, telemetry.KeyLookupMiss)
 	}
 	return w.exchange(ctx, assuanJob{command: "HAVEKEY " + strings.Join(approved, " ")})
 }
 
 func (w openPGPWorker) useKey(client assuanPeer, line string, selected openPGPSelection) (assuanReply, error) {
 	if selected.command == "" || w.grips[selected.grip] != selected.command {
-		return assuanReply{code: assuanNoSecretKey}, nil
+		return refuseOpenPGP(client.ctx, assuanNoSecretKey, telemetry.KeyUnavailable), nil
 	}
 	setup := []string{selected.command + " " + selected.grip}
 	switch {
@@ -192,7 +215,7 @@ func (w openPGPWorker) useKey(client assuanPeer, line string, selected openPGPSe
 			command: line, kind: assuanDecryption, setup: setup, ciphertext: ciphertext,
 		}), nil
 	default:
-		return assuanReply{code: assuanForbidden}, nil
+		return refuseOpenPGP(client.ctx, assuanForbidden, telemetry.OperationDenied), nil
 	}
 }
 

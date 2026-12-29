@@ -43,19 +43,19 @@ func NewSSH(bindings map[sshgate.Device]SSHBinding) (sshgate.ServeAgent, error) 
 		if b, ok := approved[id]; ok && ep == sshgate.SSHAgent {
 			b.serve(ctx, stream)
 		} else {
-			telemetry.Record(ctx, "worker.ssh.policy", time.Now(), false)
+			telemetry.Record(ctx, "worker.ssh.policy", time.Now(), telemetry.BindingDenied)
 		}
 	}, nil
 }
 
-// RFC 9987. Decode only the two allowed messages so even malformed key
-// imports and extensions never reach the general agent dispatcher.
+// RFC 9987. Only list and sign can succeed. Extensions never reach the backend.
 const (
 	failure       = 5
 	listKeys      = 11
 	keysAnswer    = 12
 	signRequest   = 13
 	signResponse  = 14
+	extension     = 27
 	maxPacketSize = 16 << 10
 )
 
@@ -67,7 +67,7 @@ func (b SSHBinding) serve(ctx context.Context, stream io.ReadWriter) {
 		}
 		size := binary.BigEndian.Uint32(header[:])
 		if size == 0 || size > maxPacketSize {
-			telemetry.Record(ctx, "worker.ssh.policy", time.Now(), false)
+			telemetry.Record(ctx, "worker.ssh.policy", time.Now(), telemetry.InvalidFrame)
 			return
 		}
 		msg := make([]byte, size)
@@ -88,7 +88,20 @@ func (b SSHBinding) serve(ctx context.Context, stream io.ReadWriter) {
 
 func (b SSHBinding) handle(ctx context.Context, msg []byte) []byte {
 	key := b.Key.Marshal()
+	result := telemetry.OperationDenied
 	switch msg[0] {
+	case extension:
+		// OpenSSH tries a session binding before listing keys. Recognize only
+		// the authentication form for telemetry and still return failure.
+		var bind struct {
+			Name                        string
+			HostKey, Session, Signature []byte
+			Forwarding                  byte
+		}
+		if ssh.Unmarshal(msg[1:], &bind) == nil && bind.Name == "session-bind@openssh.com" &&
+			len(bind.HostKey) > 0 && len(bind.Session) > 0 && len(bind.Signature) > 0 && bind.Forwarding == 0 {
+			result = telemetry.SessionBindProbe
+		}
 	case listKeys:
 		if len(msg) == 1 {
 			return ssh.Marshal(struct {
@@ -115,7 +128,7 @@ func (b SSHBinding) handle(ctx context.Context, msg []byte) []byte {
 			return []byte{failure}
 		}
 	}
-	telemetry.Record(ctx, "worker.ssh.policy", time.Now(), false)
+	telemetry.Record(ctx, "worker.ssh.policy", time.Now(), result)
 	return []byte{failure}
 }
 
