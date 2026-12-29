@@ -1,4 +1,7 @@
 ---
+# Require proxy mTLS, Transit, prepared policy and a verified worker node.
+production: false
+
 image:
   repository: ghcr.io/nerdswhofish/signer
   digest: ""

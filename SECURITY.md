@@ -4,6 +4,8 @@ For production use, start with v1.0.2 or later and verify the [release checks](p
 
 Trust the host and workload administrators with the working keys. Keep the primary private key offline. Use [separate custody inputs](docs/key-custody.md) and [authenticated proxy transport](docs/proxy-tls.md) on shared networks. Restore the current policy and reconcile revocations before reopening access. The [release review](docs/release-checks.md) describes the tests and their limits.
 
+For Helm deployments use the [production profile](docs/distribution.md#run-with-helm) and record the [deployment checks](docs/release-checks.md#deployment-acceptance) before admitting real clients.
+
 ## Report a vulnerability
 
 Contact the maintainers privately at [nerds@nerdswhofish.com](mailto:nerds@nerdswhofish.com) with the subject `Signer security report`.
