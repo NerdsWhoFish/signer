@@ -40,11 +40,11 @@ CI cannot establish these properties on your devices.
 3. Check the effective route through the [authenticated proxy](proxy-tls.md), attempt a direct connection from another workload and confirm refusal.
    Rehearse recovery on an isolated copy with the independently stored Transit material, policy backup, subsequent revocations and original public pins.
 4. On Linux, verify the worker and staged input mounts use tmpfs.
-   On every eligible host check the active swap devices and confirm swap is disabled or every backing device uses encryption.
-   Record the evidence and recheck after configuration changes.
-   For the production chart, use the [Node authorizer and NodeRestriction admission plugin](https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/#node-isolation-restriction).
-   Only a trusted administrator should set `signer.nerdswhofish.com.node-restriction.kubernetes.io/swap-protected=true` after verification.
-   The selector relies on that attestation. Drain workloads and remove the label before changing paging policy.
+   For the production chart, disable swap on every eligible node and verify that Kubernetes mounts both [memory-backed volumes](https://kubernetes.io/docs/concepts/cluster-administration/swap-memory-management/#memory-backed-volumes) with [noswap](https://docs.kernel.org/filesystems/tmpfs.html).
+   Check for a successful `memory.check` in the logs of `stage-config`, `unwrap-transit` and `signer`.
+   On failure inspect `/proc/swaps` and `/proc/self/mounts` in an equivalent disposable Pod. The swap table must contain only the header. Verify `/stage` (or `/etc/signer` in the server) and `/run/signer` are both tmpfs with the exact `noswap` option.
+   Fix the node or kubelet settings before retrying. The checks run at startup only. Drain workloads before changing paging policy and recheck after changes.
+   Standalone deployments must independently verify that swap is disabled or encrypted.
 5. macOS client CI does not test a macOS worker.
    Before using one, independently confirm a private RAM-backed runtime mount, protected paging and compatible GnuPG behavior with disposable keys.
    The Darwin worker checks ownership and permissions only.

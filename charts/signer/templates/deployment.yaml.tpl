@@ -59,6 +59,7 @@
 {{- fail "readiness.mode must be tcp or loopback" -}}
 {{- end -}}
 {{- $loopback := eq .Values.readiness.mode "loopback" -}}
+{{- $memory := required "missing memory guard" (.Files.Get "files/check-memory.sh") -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -78,10 +79,6 @@ spec:
         {{- include "signer.selector" . | nindent 8 }}
     spec:
       automountServiceAccountToken: false
-      {{- if .Values.production }}
-      nodeSelector:
-        signer.nerdswhofish.com.node-restriction.kubernetes.io/swap-protected: "true"
-      {{- end }}
       {{- if $bao.enabled }}
       serviceAccountName: {{ required "transit.serviceAccount is required" $bao.serviceAccount | quote }}
       {{- end }}
@@ -125,6 +122,10 @@ spec:
           command: ["/bin/sh", "-ec"]
           args:
             - |
+              {{- if .Values.production }}
+              {{- $memory | nindent 14 }}
+              check_memory /proc/swaps /proc/self/mounts /stage /run/signer
+              {{- end }}
               umask 077
               test -s /input/server.json
               mkdir -p /stage/private
@@ -149,6 +150,9 @@ spec:
             {{- end }}
             - name: config
               mountPath: /stage
+            {{- if .Values.production }}
+            - {name: runtime, mountPath: /run/signer, readOnly: true}
+            {{- end }}
         {{- if $bao.enabled }}
         - name: unwrap-transit
           image: {{ $bao.image | quote }}
@@ -160,6 +164,10 @@ spec:
           command: ["/bin/sh", "-ec"]
           args:
             - |
+              {{- if .Values.production }}
+              {{- $memory | nindent 14 }}
+              check_memory /proc/swaps /proc/self/mounts /stage /run/signer
+              {{- end }}
               {{- .Files.Get "files/unwrap-transit.sh" | nindent 14 }}
           env:
             - name: BAO_ADDR
@@ -174,10 +182,23 @@ spec:
             - {name: transit-auth, mountPath: /auth, readOnly: true}
             - {name: transit-wrapped, mountPath: /wrapped, readOnly: true}
             - {name: config, mountPath: /stage}
+            {{- if .Values.production }}
+            - {name: runtime, mountPath: /run/signer, readOnly: true}
+            {{- end }}
         {{- end }}
       containers:
         - name: signer
           image: {{ $image | quote }}
+          {{- if .Values.production }}
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              {{- $memory | nindent 14 }}
+              check_memory /proc/swaps /proc/self/mounts /etc/signer /run/signer
+              exec /usr/bin/signer "$@"
+            - signer-start
+          {{- end }}
           args:
             - serve
             - --config
