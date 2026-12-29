@@ -41,6 +41,15 @@ type VerifyPIN func(context.Context, Device, string) error
 // before dispatch and release worker resources when the context ends.
 type ServeAgent func(context.Context, Device, Endpoint, io.ReadWriter)
 
+// Closing an SSH channel only asks the peer to close. During worker rotation
+// cancel the transport locally so a sleeping peer cannot hold a reader open.
+type agentStream struct {
+	ssh.Channel
+	abort context.CancelFunc
+}
+
+func (s agentStream) Interrupt() { s.abort() }
+
 type Server struct {
 	host     ssh.Signer
 	lifetime time.Duration
@@ -181,7 +190,12 @@ func (s *Server) ServeConn(ctx context.Context, conn net.Conn) error {
 		},
 	}
 	config.AddHostKey(s.host)
+	started := time.Now()
 	_, channels, requests, err := ssh.NewServerConn(conn, config)
+	// A TCP probe closes without speaking SSH. Never export the handshake error.
+	if !errors.Is(err, io.EOF) {
+		telemetry.Record(ctx, "gate.handshake", started, err == nil)
+	}
 	if err != nil {
 		return err
 	}
@@ -261,7 +275,7 @@ func (s *Server) ServeConn(ctx context.Context, conn net.Conn) error {
 				}
 				ctx, done := telemetry.Start(ctx, "gate.channel")
 				defer func() { done(ctx.Err() == nil) }()
-				s.serve(ctx, id, ep, stream)
+				s.serve(ctx, id, ep, agentStream{stream, cancel})
 			}
 		}()
 	}

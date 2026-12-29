@@ -70,7 +70,8 @@ func TestGnuPGWorker(t *testing.T) {
 		}
 	}()
 	client, err := workstation.New(workstation.Config{
-		Address: l.Addr().String(), User: id.User, HostKey: host.PublicKey(), Device: device,
+		Address: l.Addr().String(), User: id.User, HostKey: host.PublicKey(),
+		Device: func(context.Context) (ssh.Signer, error) { return device, nil },
 		Prompt: func(context.Context) ([]byte, error) { return []byte(pin), nil },
 	})
 	if err != nil {

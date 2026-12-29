@@ -60,11 +60,14 @@ Stop the client with Ctrl-C to request a lock.
 If the connection has already dropped, the server may keep the unlock until its original deadline.
 The optional `--pgp-socket` must point at an unused socket path in a separate owner-only GnuPG home.
 Keep the normal keyring untouched and disable local agent autostart when testing.
+Signer reopens the device agent at the same path for each proof.
+After a crash it can reclaim a stale socket identified by its adjacent `.signer-lock` file.
+If a path is occupied or unrecognized, stop and identify its owner before cleaning up. Never remove another agent's socket.
 
 ## Manage device approvals
 
-Run the CLI on the service host with the service stopped.
-The database has a single writer, so this CLI cannot change a running server.
+Use the [local revocation socket](docs/server.md#revoke-a-device) to revoke one device on a running server configured for it.
+Run the following `signer admin` commands on the service host with the service stopped for exclusive database access.
 Build the binary with `go build -o signer ./cmd/signer`.
 
 Use a private directory for the database.

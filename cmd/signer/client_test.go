@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,6 +36,18 @@ func TestHiddenPrompt(t *testing.T) {
 			t.Fatal("accepted malformed or incomplete PIN response")
 		}
 	}
+}
+
+type stalledAgent struct {
+	agent.Agent
+	request chan struct{}
+	release chan struct{}
+}
+
+func (s stalledAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature, error) {
+	close(s.request)
+	<-s.release
+	return s.Agent.Sign(key, data)
 }
 
 func TestClientCLI(t *testing.T) {
@@ -75,20 +88,62 @@ func TestClientCLI(t *testing.T) {
 		t.Fatal("fell back to an unrelated key")
 	}
 	devicePath := filepath.Join(dir, "agent")
-	deviceListener, err := net.Listen("unix", devicePath)
+	startAgent := func(a agent.Agent) net.Listener {
+		t.Helper()
+		l, err := net.Listen("unix", devicePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			for {
+				c, err := l.Accept()
+				if err != nil {
+					return
+				}
+				go func() {
+					defer func() { _ = c.Close() }()
+					_ = agent.ServeAgent(a, c)
+				}()
+			}
+		}()
+		return l
+	}
+	stalled := stalledAgent{keyring, make(chan struct{}), make(chan struct{})}
+	defer close(stalled.release)
+	l := startAgent(stalled)
+	proof, interrupt := context.WithCancel(ctx)
+	defer interrupt()
+	signer, err := openDevice(proof, devicePath, device.PublicKey())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = deviceListener.Close() }()
+	result := make(chan error, 1)
 	go func() {
-		if c, err := deviceListener.Accept(); err == nil {
-			defer func() { _ = c.Close() }()
-			_ = agent.ServeAgent(keyring, c)
-		}
+		_, err := signer.Sign(rand.Reader, []byte("fixture"))
+		result <- err
 	}()
+	select {
+	case <-stalled.request:
+		interrupt()
+	case <-ctx.Done():
+		t.Fatal("agent never received signature request")
+	}
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("stalled device signed")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("device proof ignored cancellation")
+	}
+	_ = l.Close()
+	l = startAgent(keyring)
+	defer func() { _ = l.Close() }()
 
+	var prompts atomic.Int32
 	gate, err := sshgate.New(host, 0, []sshgate.Device{id},
 		func(_ context.Context, _ sshgate.Device, pin string) error {
+			prompts.Add(1)
 			if pin != "012345" {
 				return errPrompt
 			}
@@ -105,9 +160,18 @@ func TestClientCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = server.Close() }()
+	first := make(chan net.Conn, 1)
 	go func() {
-		if conn, err := server.Accept(); err == nil {
-			_ = gate.ServeConn(ctx, conn)
+		for {
+			conn, err := server.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _ = gate.ServeConn(ctx, conn) }()
+			select {
+			case first <- conn:
+			default:
+			}
 		}
 	}()
 
@@ -120,7 +184,14 @@ func TestClientCLI(t *testing.T) {
 	defer stop()
 	done := make(chan error, 1)
 	go func() { done <- command(nil).Run(run, args) }()
-	for path, ep := range map[string]sshgate.Endpoint{sshPath: sshgate.SSHAgent, pgpPath: sshgate.OpenPGP} {
+	for i, path := range []string{sshPath, pgpPath} {
+		ep := sshgate.SSHAgent
+		if i == 1 {
+			ep = sshgate.OpenPGP
+			_ = l.Close()
+			l = startAgent(keyring)
+			_ = (<-first).Close()
+		}
 		for {
 			conn, err := net.Dial("unix", path)
 			if err == nil {
@@ -139,6 +210,9 @@ func TestClientCLI(t *testing.T) {
 			case <-time.After(10 * time.Millisecond):
 			}
 		}
+	}
+	if prompts.Load() != 1 {
+		t.Fatal("reconnect failed to resume the existing unlock")
 	}
 	stop()
 	if err := <-done; err != nil {

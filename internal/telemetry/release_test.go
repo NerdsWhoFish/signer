@@ -70,12 +70,16 @@ func TestReleaseAuditSignals(t *testing.T) {
 	defer mu.Unlock()
 	traces, metrics := signals["/collector/v1/traces"], signals["/collector/v1/metrics"]
 	assertAbsent(t, logs, traces, metrics)
-	for _, expected := range []string{"gate.unlock", "gate.channel", "worker.ssh.sign", "success", "failure"} {
+	for _, expected := range []string{"gate.handshake", "gate.unlock", "gate.channel", "worker.ssh.policy", "worker.openpgp.policy", "worker.ssh.sign", "success", "failure"} {
 		if !bytes.Contains(logs, []byte(expected)) || !bytes.Contains(traces, []byte(expected)) || !bytes.Contains(metrics, []byte(expected)) {
 			t.Errorf("missing %q from an audit signal", expected)
 		}
 	}
 	for _, expected := range []string{
+		`"operation":"gate.handshake","outcome":"failure"`,
+		`"operation":"gate.handshake","outcome":"success"`,
+		`"operation":"worker.ssh.policy","outcome":"failure"`,
+		`"operation":"worker.openpgp.policy","outcome":"failure"`,
 		`"operation":"gate.unlock","outcome":"success"`,
 		`"operation":"gate.unlock","outcome":"failure"`,
 		`"operation":"worker.ssh.sign","outcome":"failure"`,
@@ -210,7 +214,12 @@ func TestTelemetryFixture(t *testing.T) {
 			go func() { _ = gate.ServeConn(ctx, conn) }()
 		}
 	}()
-	dial := func(pin string) (*ssh.Client, error) {
+	pgp, err := worker.NewOpenPGP(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgp(ctx, id, sshgate.OpenPGP, new(bytes.Buffer))
+	dial := func(device ssh.Signer, pin string) (*ssh.Client, error) {
 		return ssh.Dial("tcp", listener.Addr().String(), &ssh.ClientConfig{
 			User: fixtureUser, HostKeyCallback: ssh.FixedHostKey(host.PublicKey()),
 			Timeout: 2 * time.Second, Auth: []ssh.AuthMethod{
@@ -220,11 +229,15 @@ func TestTelemetryFixture(t *testing.T) {
 			},
 		})
 	}
-	if client, err := dial(rejectedPIN); err == nil {
+	if client, err := dial(host, acceptedPIN); err == nil {
+		_ = client.Close()
+		t.Fatal("unapproved device accepted")
+	}
+	if client, err := dial(device, rejectedPIN); err == nil {
 		_ = client.Close()
 		t.Fatal("bad PIN accepted")
 	}
-	client, err := dial(acceptedPIN)
+	client, err := dial(device, acceptedPIN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +287,11 @@ func exerciseAuditWorker(t *testing.T, client *ssh.Client, key ssh.PublicKey, ga
 		Algorithm             string
 		Key                   []byte
 	}{make([]byte, 32), 50, requestBody, "ssh-connection", "publickey", 1, ssh.KeyAlgoED25519, key.Marshal()})
-	if _, err := agent.NewClient(stream).Sign(key, auth); err == nil {
+	a := agent.NewClient(stream)
+	if _, err := a.Sign(key, []byte(requestBody)); err == nil {
+		t.Fatal("signed a disallowed request")
+	}
+	if _, err := a.Sign(key, auth); err == nil {
 		t.Fatal("signed without a backend")
 	}
 	if err := stream.CloseWrite(); err != nil {

@@ -1,4 +1,4 @@
-package workstation
+package localipc
 
 import "golang.org/x/sys/unix"
 

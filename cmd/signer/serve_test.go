@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -118,6 +119,117 @@ func TestWorkerHandoff(t *testing.T) {
 		t.Fatal("new request missed replacement")
 	}
 	if err := r.replace(nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type silentLink struct {
+	net.Conn
+	offline atomic.Bool
+}
+
+func (l *silentLink) Write(p []byte) (int, error) {
+	if l.offline.Load() {
+		return len(p), nil
+	}
+	return l.Conn.Write(p)
+}
+
+func TestWorkerHandoffWithSilentPeer(t *testing.T) {
+	key := func() ssh.Signer {
+		_, raw, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signer, err := ssh.NewSignerFromKey(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signer
+	}
+	host, device := key(), key()
+	id := sshgate.Device{User: "test", Fingerprint: ssh.FingerprintSHA256(device.PublicKey())}
+	newWorker := func() *generation {
+		ctx, stop := context.WithCancel(t.Context())
+		return &generation{ctx: ctx, stop: stop, cleanup: func() error { return nil }}
+	}
+	current, next := newWorker(), newWorker()
+	started := make(chan struct{})
+	current.ssh = func(_ context.Context, _ sshgate.Device, _ sshgate.Endpoint, stream io.ReadWriter) {
+		close(started)
+		_, _ = io.Copy(io.Discard, stream)
+	}
+	next.ssh = func(_ context.Context, _ sshgate.Device, _ sshgate.Endpoint, stream io.ReadWriter) {
+		_, _ = io.WriteString(stream, "ready")
+	}
+	router := workers{active: current}
+	gate, err := sshgate.New(host, time.Minute, []sshgate.Device{id},
+		func(context.Context, sshgate.Device, string) error { return nil }, router.dispatch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Lock(id)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	links := make(chan *silentLink, 2)
+	go func() {
+		for range 2 {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			link := &silentLink{Conn: c}
+			links <- link
+			_ = gate.ServeConn(t.Context(), link)
+		}
+	}()
+	agent := func(prompt bool) net.Conn {
+		t.Helper()
+		methods := []ssh.AuthMethod{ssh.PublicKeys(device)}
+		if prompt {
+			methods = append(methods, ssh.KeyboardInteractive(func(string, string, []string, []bool) ([]string, error) {
+				return []string{"123456"}, nil
+			}))
+		}
+		raw, err := net.DialTimeout("tcp", l.Addr().String(), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = raw.Close() })
+		_ = raw.SetDeadline(time.Now().Add(5 * time.Second))
+		conn, channels, requests, err := ssh.NewClientConn(raw, l.Addr().String(), &ssh.ClientConfig{
+			User: id.User, Auth: methods, HostKeyCallback: ssh.FixedHostKey(host.PublicKey()),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := ssh.NewClient(conn, channels, requests)
+		stream, err := client.Dial("unix", string(sshgate.SSHAgent))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stream
+	}
+	_ = agent(true)
+	<-started
+	(<-links).offline.Store(true)
+	done := make(chan error, 1)
+	go func() { done <- router.replace(next) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("worker rotation waited for a channel acknowledgement")
+	}
+	if data, err := io.ReadAll(agent(false)); err != nil || string(data) != "ready" {
+		t.Fatalf("session did not resume on replacement: %q %v", data, err)
+	}
+	if err := router.replace(nil); err != nil {
 		t.Fatal(err)
 	}
 }

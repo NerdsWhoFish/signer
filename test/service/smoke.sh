@@ -12,6 +12,7 @@ session_seconds=12
 server_pid=
 client_pid=
 device_pid=
+second_pid=
 
 stop() {
     kill -CONT "$1" 2>/dev/null || true
@@ -22,7 +23,7 @@ stop() {
 cleanup() {
     status=$?
     trap - EXIT
-    for pid in "$client_pid" "$server_pid" "$device_pid"; do
+    for pid in "$client_pid" "$second_pid" "$server_pid" "$device_pid"; do
         if [ -n "$pid" ]; then
             stop "$pid" || true
         fi
@@ -96,7 +97,9 @@ rm -rf "$offline"
 
 ssh-keygen -q -t ed25519 -N '' -f /work/host
 ssh-keygen -q -t ed25519 -N '' -f /work/device
+ssh-keygen -q -t ed25519 -N '' -f /work/second
 device_fingerprint=$(ssh-keygen -lf device.pub | awk '{print $2}')
+second_fingerprint=$(ssh-keygen -lf second.pub | awk '{print $2}')
 
 expect <<'EXPECT'
 set timeout 10
@@ -113,10 +116,13 @@ if {[llength $status] != 4 || [lindex $status 2] != 0 || [lindex $status 3] != 0
 }
 EXPECT
 signer admin --db /work/policy.db --pepper-file /work/pepper approve fixture /work/device.pub
+signer admin --db /work/policy.db --pepper-file /work/pepper approve fixture /work/second.pub
+cp policy.db before-revocation.db
 
 cat > server.json <<CONFIG
 {
   "listen": "$server",
+  "revoke_socket": "/work/revoke.sock",
   "lifetime": "${session_seconds}s",
   "policy_file": "/work/policy.db",
   "pepper_file": "/work/pepper",
@@ -129,7 +135,10 @@ cat > server.json <<CONFIG
   "authentication": {"fingerprint": "$authentication", "keygrip": "$(key_field a 3)"},
   "signing": {"fingerprint": "$signing", "keygrip": "$(key_field s 3)"},
   "encryption": {"fingerprint": "$encryption", "keygrip": "$(key_field e 3)"},
-  "devices": [{"user": "fixture", "fingerprint": "$device_fingerprint", "ssh": true, "sign": true, "decrypt": true}]
+  "devices": [
+    {"user": "fixture", "fingerprint": "$second_fingerprint", "ssh": true},
+    {"user": "fixture", "fingerprint": "$device_fingerprint", "ssh": true, "sign": true, "decrypt": true}
+  ]
 }
 CONFIG
 
@@ -164,8 +173,8 @@ wait_for server_ready
 ssh-agent -D -a /work/device.sock >device.log 2>&1 &
 device_pid=$!
 wait_for test -S /work/device.sock
-SSH_AUTH_SOCK=/work/device.sock ssh-add /work/device
-rm /work/device
+SSH_AUTH_SOCK=/work/device.sock ssh-add /work/device /work/second
+rm /work/device /work/second
 
 start_client() {
     signer client --server "$server" --user fixture --host-key /work/host.pub \
@@ -220,6 +229,36 @@ test -S /work/device.sock
 start_client
 list_identity
 test "$(wc -l < prompts)" -eq 3
+kill -KILL "$client_pid"
+wait "$client_pid" || true
+client_pid=
+test -S /work/ssh.sock
+start_client
+wait_for grep -q 'agent listeners ready' client.log
+list_identity
+test "$(wc -l < prompts)" -eq 3
+echo 'PASS client recovery after abrupt exit'
+
+signer client --server "$server" --user fixture --host-key /work/host.pub \
+    --device-key /work/second.pub --device-agent /work/device.sock \
+    --pinentry /work/pinentry --ssh-socket /work/second.sock >second.log 2>&1 &
+second_pid=$!
+wait_for test -S /work/second.sock
+SSH_AUTH_SOCK=/work/second.sock list_identity
+test "$(wc -l < prompts)" -eq 4
+signer revoke --socket /work/revoke.sock fixture "$second_fingerprint"
+refuse_second() {
+    if SSH_AUTH_SOCK=/work/second.sock ssh-add -L >/dev/null 2>&1; then
+        echo 'Revoked device still had access' >&2
+        exit 1
+    fi
+    kill -0 "$second_pid"
+}
+refuse_second
+refuse_second
+list_identity
+test "$(wc -l < prompts)" -eq 4
+echo 'PASS live selective revocation and refusal before PIN'
 stop "$client_pid"
 client_pid=
 test ! -e /work/ssh.sock
@@ -230,11 +269,25 @@ server_pid=
 test -z "$(ls -A /work/runtime)"
 echo 'PASS explicit lock and socket cleanup'
 
-signer admin --db /work/policy.db --pepper-file /work/pepper revoke fixture "$device_fingerprint"
 if signer serve --config /work/server.json >revoked.log 2>&1; then
     echo 'Revoked device accepted through stale config' >&2
     exit 1
 fi
 grep -q 'unknown, duplicate or empty device binding' revoked.log
 test -z "$(ls -A /work/runtime)"
-echo 'PASS offline revocation blocks startup with a stale binding'
+echo 'PASS live revocation persists and blocks startup with a stale binding'
+
+# The backup predates revocation. Both restored inputs must agree.
+cp before-revocation.db policy.db
+signer admin --db /work/policy.db --pepper-file /work/pepper revoke fixture "$second_fingerprint"
+grep -vF "$second_fingerprint" server.json > restored.json
+signer serve --config /work/restored.json >restored.log 2>&1 &
+server_pid=$!
+wait_for server_ready
+refuse_second
+test "$(wc -l < prompts)" -eq 4
+start_client
+list_identity
+gpg --no-options --batch --no-autostart --decrypt message.gpg | cmp - message
+test "$(wc -l < prompts)" -eq 5
+echo 'PASS restored policy requires fresh PIN and decrypts existing ciphertext after reconciliation'

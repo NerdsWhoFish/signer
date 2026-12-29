@@ -19,7 +19,7 @@ type Config struct {
 	Address string
 	User    string
 	HostKey ssh.PublicKey
-	Device  ssh.Signer
+	Device  func(context.Context) (ssh.Signer, error)
 	Prompt  func(context.Context) ([]byte, error)
 }
 
@@ -45,9 +45,6 @@ func New(cfg Config) (*Client, error) {
 	if cfg.Address == "" || cfg.User == "" || cfg.HostKey == nil || cfg.Device == nil || cfg.Prompt == nil {
 		return nil, errors.New("missing workstation configuration")
 	}
-	if ssh.FingerprintSHA256(cfg.HostKey) == ssh.FingerprintSHA256(cfg.Device.PublicKey()) {
-		return nil, errors.New("host and device keys must be distinct")
-	}
 	ctx, stop := context.WithCancel(context.Background())
 	return &Client{cfg: cfg, ctx: ctx, stop: stop, slots: make(chan struct{}, 16)}, nil
 }
@@ -59,7 +56,11 @@ func (cfg Config) auth(ctx context.Context) ssh.ClientAuthCallback {
 	return func(state *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
 		if !offered && slices.Contains(state.AllowedMethods, "publickey") {
 			offered = true
-			return ssh.PublicKeys(cfg.Device), nil
+			device, err := cfg.Device(ctx)
+			if err != nil || device == nil || ssh.FingerprintSHA256(cfg.HostKey) == ssh.FingerprintSHA256(device.PublicKey()) {
+				return nil, errAuth
+			}
+			return ssh.PublicKeys(device), nil
 		}
 		if !offered || prompted || !slices.Equal(state.PartialSuccessMethods, []string{"publickey"}) ||
 			!slices.Contains(state.AllowedMethods, "keyboard-interactive") {

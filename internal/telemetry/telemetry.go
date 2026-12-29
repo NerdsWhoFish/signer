@@ -108,8 +108,16 @@ func Extract(ctx context.Context, value string) (context.Context, bool) {
 }
 
 func Start(ctx context.Context, op string) (context.Context, func(bool)) {
-	ctx, span := otel.Tracer("signer").Start(ctx, op)
-	started := time.Now()
+	return startAt(ctx, op, time.Now())
+}
+
+func Record(ctx context.Context, op string, started time.Time, success bool) {
+	_, done := startAt(ctx, op, started)
+	done(success)
+}
+
+func startAt(ctx context.Context, op string, started time.Time) (context.Context, func(bool)) {
+	ctx, span := otel.Tracer("signer").Start(ctx, op, trace.WithTimestamp(started))
 	return ctx, func(ok bool) {
 		defer span.End()
 		outcome := "success"
