@@ -6,7 +6,17 @@
 {{- $config := required "config.existingSecret is required" .Values.config.existingSecret -}}
 {{- $proxy := .Values.proxyTLS.existingSecret -}}
 {{- $seed := .Values.policy.seedSecret -}}
+{{- $requirePolicy := .Values.policy.requireExisting -}}
 {{- $keys := .Values.config.keys -}}
+{{- if not (kindIs "bool" $requirePolicy) -}}
+{{- fail "policy.requireExisting must be a boolean" -}}
+{{- end -}}
+{{- if and $requirePolicy $seed -}}
+{{- fail "policy.requireExisting is incompatible with policy.seedSecret" -}}
+{{- end -}}
+{{- if and $requirePolicy (or (not $keys) (has "policy.db" $keys)) -}}
+{{- fail "policy.requireExisting requires config.keys excluding policy.db" -}}
+{{- end -}}
 {{- $bao := .Values.transit -}}
 {{- if $bao.enabled -}}
 {{- if not (regexMatch "^https://[a-zA-Z0-9.-]+(:[0-9]+)?$" $bao.address) -}}
@@ -64,8 +74,8 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       initContainers:
-        {{- if $seed }}
-        - name: seed-policy
+        {{- if or $seed $requirePolicy }}
+        - name: {{ ternary "require-policy" "seed-policy" $requirePolicy }}
           image: {{ $image | quote }}
           securityContext:
             {{- include "signer.containerSecurity" . | nindent 12 }}
@@ -75,13 +85,20 @@ spec:
           command: ["/bin/sh", "-ec"]
           args:
             - |
-              {{- .Files.Get "files/seed-policy.sh" | nindent 14 }}
+              {{- .Files.Get "files/prepare-policy.sh" | nindent 14 }}
+            - signer-policy
+            - {{ ternary "require-existing" "seed" $requirePolicy }}
           volumeMounts:
             - name: policy
               mountPath: /policy
+              {{- if $requirePolicy }}
+              readOnly: true
+              {{- end }}
+            {{- if $seed }}
             - name: policy-seed
               mountPath: /seed
               readOnly: true
+            {{- end }}
         {{- end }}
         - name: stage-config
           image: {{ $image | quote }}
@@ -193,7 +210,7 @@ spec:
               mountPath: /run/signer
             - name: policy
               mountPath: /var/lib/signer
-              {{- if $seed }}
+              {{- if or $seed $requirePolicy }}
               subPath: private
               {{- end }}
       volumes:

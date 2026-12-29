@@ -86,3 +86,22 @@ Verify login, a signed Git commit, an OpenPGP signature and decryption of existi
 
 See [telemetry](telemetry.md) for local logs and optional OTLP export.
 Use the [recovery procedure](key-custody.md#back-up-and-restore) before admitting devices to a restored service.
+
+## Revoke a device
+
+The deployed CLI uses offline policy administration. Stop the Signer service first and confirm the process has released the database. For Kubernetes, use the deployment's maintenance controls to keep Signer stopped throughout the change, including while GitOps reconciles. Existing Signer unlocks end when the service stops.
+
+Revoke the device with the original pepper and confirm the binding is gone.
+
+```sh
+signer admin --db "$DB" --pepper-file "$PEPPER_FILE" revoke "$USER" "$FINGERPRINT"
+signer admin --db "$DB" --pepper-file "$PEPPER_FILE" devices
+```
+
+Remove the matching entry from `server.json`. Keep the service stopped if no device bindings remain. Back up the updated policy and configuration, keeping the pepper separate from the database. Restart only with both inputs in sync, then verify the old device cannot reach a PIN prompt.
+
+## Restore a Kubernetes policy onto an empty claim
+
+Keep Signer stopped and its client route closed during recovery. Use a dedicated claim and restore a verified backup into `private/policy.db` on its volume, using an offline maintenance environment. Set `private` to mode `0700` and `policy.db` to `0600`, both owned by UID and GID `10001`. Keep the original pepper independently recoverable. Reconcile all later revocations against both the database and `server.json` before resuming the service.
+
+Set `policy.existingClaim` to the prepared claim and `policy.requireExisting: true`. Leave `policy.seedSecret` empty and list only the needed runtime filenames in `config.keys`, excluding `policy.db`. The init container reads the claim without writing to it. An empty claim, missing or empty database, symlink, or incorrect ownership or mode blocks startup. Keep `policy_file` set to `/var/lib/signer/policy.db` and verify Signer accepts the restored policy and rejects revoked devices before reopening client access.

@@ -34,6 +34,7 @@ require_value config.existingSecret '' 'config.existingSecret is required'
 require_value policy.existingClaim '' 'policy.existingClaim is required'
 require_value readiness.mode other 'readiness.mode must be tcp or loopback'
 require_value policy.seedSecret fixture-config 'requires config.keys excluding policy.db'
+require_value policy.requireExisting true 'policy.requireExisting must be a boolean'
 require_value config.keys '{host}' 'config.keys must include server.json'
 require_value config.keys '{server.json,../host}' 'config.keys must contain flat filenames'
 
@@ -70,6 +71,36 @@ pod_spec "$scratch/seed.yaml" | jq -e '
     (.volumes[] | select(.name == "policy-seed") | .secret.items == [{key:"policy.db",path:"policy.db"}])
 ' >/dev/null
 seed_policy=$(pod_spec "$scratch/seed.yaml" | jq -er '.initContainers[0].args[0]')
+seed_mode=$(pod_spec "$scratch/seed.yaml" | jq -er '.initContainers[0].args[2]')
+
+restore_values=("${fixture_values[@]}" --set policy.requireExisting=true)
+helm template fixture charts/signer "${restore_values[@]}" \
+    --set-string 'config.keys={server.json,host}' > "$scratch/restore.yaml"
+pod_spec "$scratch/restore.yaml" | jq -e '
+    .containers[0] as $server |
+    (.initContainers | map(.name) == ["require-policy","stage-config"]) and
+    (.initContainers[0].image == $server.image) and
+    (.initContainers[0].volumeMounts == [{name:"policy",mountPath:"/policy",readOnly:true}]) and
+    ($server.volumeMounts[] | select(.name == "policy") | .subPath == "private") and
+    ([.volumes[].name] | index("policy-seed") == null) and
+    (.volumes[] | select(.name == "config-source") | .secret.items | map(.key) == ["server.json","host"])
+' >/dev/null
+restore_policy=$(pod_spec "$scratch/restore.yaml" | jq -er '.initContainers[0].args[0]')
+restore_mode=$(pod_spec "$scratch/restore.yaml" | jq -er '.initContainers[0].args[2]')
+if helm template fixture charts/signer "${seed_values[@]}" --set policy.requireExisting=true \
+    > "$scratch/restore-error" 2>&1; then
+    echo 'Restore mode accepted a policy seed' >&2
+    exit 1
+fi
+grep -F 'policy.requireExisting is incompatible with policy.seedSecret' "$scratch/restore-error"
+for keys in '[]' '["server.json","policy.db"]'; do
+    if helm template fixture charts/signer "${restore_values[@]}" --set-json "config.keys=$keys" \
+        > "$scratch/restore-error" 2>&1; then
+        echo "Restore mode accepted unsafe config keys: $keys" >&2
+        exit 1
+    fi
+    grep -F 'policy.requireExisting requires config.keys excluding policy.db' "$scratch/restore-error"
+done
 
 transit_values=(
     "${fixture_values[@]}"
@@ -175,33 +206,74 @@ CHECK
         --tmpfs /seed:mode=0700,uid=10001,gid=10001 \
         --entrypoint /bin/sh "$image" -ec '
         expect_failure() {
-            if /bin/sh -ec "$1"; then
+            if /bin/sh -ec "$1" signer-policy "$2"; then
                 echo "Unsafe policy bootstrap succeeded" >&2
                 exit 1
             fi
         }
         : > /seed/policy.db
-        expect_failure "$1"
+        expect_failure "$1" "$2"
         test ! -e /policy/private
         echo seed > /seed/policy.db
         echo original > /policy/policy.db
-        expect_failure "$1"
+        expect_failure "$1" "$2"
         test ! -e /policy/private
         rm /policy/policy.db
-        /bin/sh -ec "$1"
+        /bin/sh -ec "$1" signer-policy "$2"
         db=/policy/private/policy.db
         cmp /seed/policy.db "$db"
         test "$(stat -c %u:%g:%a /policy/private)" = 10001:10001:700
         test "$(stat -c %u:%g:%a "$db")" = 10001:10001:600
         echo live > "$db"
         echo changed > /seed/policy.db
-        /bin/sh -ec "$1"
+        /bin/sh -ec "$1" signer-policy "$2"
         test "$(cat "$db")" = live
         chmod 0644 "$db"
-        expect_failure "$1"
+        expect_failure "$1" "$2"
         rm "$db"
-        expect_failure "$1"
+        expect_failure "$1" "$2"
         test ! -e "$db"
-    ' signer-policy-test "$seed_policy"
-    echo "Verified linux/$arch release binary, runtime, config staging and policy bootstrap"
+    ' signer-policy-test "$seed_policy" "$seed_mode"
+    docker run "${runtime[@]}" --tmpfs /policy:mode=0777 \
+        --entrypoint /bin/sh "$image" -ec '
+        validate_policy() { /bin/sh -ec "$1" signer-policy "$2"; }
+        expect_failure() {
+            if validate_policy "$@"; then
+                echo "Unsafe restored policy was accepted" >&2
+                exit 1
+            fi
+        }
+        expect_failure "$@"
+        test ! -e /policy/private
+        mkdir -m 0700 /policy/private
+        db=/policy/private/policy.db
+        expect_failure "$@"
+        test ! -e "$db"
+        umask 077
+        : > "$db"
+        expect_failure "$@"
+        printf "restored\n" > "$db"
+        chmod 0644 "$db"
+        expect_failure "$@"
+        chmod 0600 "$db"
+        validate_policy "$@"
+        test "$(cat "$db")" = restored
+        chmod 0750 /policy/private
+        expect_failure "$@"
+        chmod 0700 /policy/private
+        mv "$db" /policy/private/backup
+        ln -s backup "$db"
+        expect_failure "$@"
+    ' signer-restore-test "$restore_policy" "$restore_mode"
+    docker run "${runtime[@]}" --tmpfs /policy:mode=0777 \
+        --tmpfs /policy/private:mode=0700,uid=10001,gid=10002 \
+        --entrypoint /bin/sh "$image" -ec '
+        umask 077
+        printf "restored\n" > /policy/private/policy.db
+        if /bin/sh -ec "$1" signer-policy "$2"; then
+            echo "Restore mode accepted an unexpected policy directory group" >&2
+            exit 1
+        fi
+    ' signer-restore-group-test "$restore_policy" "$restore_mode"
+    echo "Verified linux/$arch release binary, runtime, config staging and policy setup"
 done
