@@ -136,20 +136,22 @@ Keep site-specific GitOps configuration outside this repository.
 
 ## Release checks
 
-- [ ] Use disposable keys for integration tests on macOS and Linux.
+See the [v1.0.2 verification record](docs/release-checks.md) for scope, procedures and limitations.
+
+- [x] Use disposable keys for integration tests on macOS and Linux.
   Log in to a test SSH server, push to a test remote, verify a signed Git commit and tag, verify a detached OpenPGP signature and decrypt an existing fixture.
-- [ ] Prove a second device stays locked.
+- [x] Prove a second device stays locked.
   Test a wrong PIN, lockout, revoked enrollment, replay and an untrusted server.
   Exercise both the 12-hour default and a shorter configured lifetime under continuous use.
   Confirm the next request prompts once after expiry, including after sleep or a network change.
-- [ ] Test malformed agent messages, prohibited commands, wrong keys, backend outages and interrupted requests.
+- [x] Test malformed agent messages, prohibited commands, wrong keys, backend outages and interrupted requests.
   Check that the client never imports a working private key.
   Test with local fallback agents unavailable.
-- [ ] Trace client, gateway and backend operations with OpenTelemetry.
+- [x] Trace client, gateway and backend operations with OpenTelemetry.
   Verify correlated structured logs, bounded metrics, audit outcomes and exporter failures.
   Exclude credentials, PINs, key material, payloads, personal identifiers and raw command lines.
   Export only to configured destinations.
-- [ ] Publish a threat model, security reporting instructions, license, installation and recovery guides.
+- [x] Publish a threat model, security reporting instructions, license, installation and recovery guides.
   Review the enrollment protocol and worker isolation before using real keys.
 
 ## Migration and later work

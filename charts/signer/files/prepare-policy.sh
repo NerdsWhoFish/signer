@@ -2,11 +2,13 @@
 set -eu
 umask 077
 state=/policy/private
+mode=$1
+test "$mode" = seed || test "$mode" = require-existing
 
 # Never let a switch from the original claim layout silently reset approvals.
 test ! -e /policy/policy.db
 test ! -L /policy/policy.db
-if [ ! -e "$state" ] && [ ! -L "$state" ]; then
+if [ "$mode" = seed ] && [ ! -e "$state" ] && [ ! -L "$state" ]; then
     test -s /seed/policy.db
     stage=$(mktemp -d /policy/.bootstrap.XXXXXX)
     trap 'rm -rf "$stage"' EXIT

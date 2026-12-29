@@ -38,7 +38,7 @@ func signer(t *testing.T) (ssh.Signer, ed25519.PrivateKey) {
 	return k, raw
 }
 
-func start(t *testing.T, lifetime time.Duration) *fixture {
+func newGate(t *testing.T, lifetime time.Duration) *fixture {
 	t.Helper()
 	host, _ := signer(t)
 	key, raw := signer(t)
@@ -64,14 +64,26 @@ func start(t *testing.T, lifetime time.Duration) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		s.Revoke(id)
+		s.Revoke(other)
+	})
+	return &fixture{server: s, host: host, key: key, raw: raw, second: second, id: id}
+}
+
+func start(t *testing.T, lifetime time.Duration) *fixture {
+	return startWithTransport(t, lifetime, nil)
+}
+
+func startWithTransport(t *testing.T, lifetime time.Duration, first chan<- net.Conn) *fixture {
+	t.Helper()
+	f := newGate(t, lifetime)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		_ = l.Close()
-		s.Revoke(id)
-		s.Revoke(other)
 	})
 	ctx := t.Context()
 	go func() {
@@ -80,10 +92,15 @@ func start(t *testing.T, lifetime time.Duration) *fixture {
 			if err != nil {
 				return
 			}
-			go func() { _ = s.ServeConn(ctx, c) }()
+			go func() { _ = f.server.ServeConn(ctx, c) }()
+			if first != nil {
+				first <- c
+				first = nil
+			}
 		}
 	}()
-	return &fixture{server: s, addr: l.Addr().String(), host: host, key: key, raw: raw, second: second, id: id}
+	f.addr = l.Addr().String()
+	return f
 }
 
 func (f *fixture) dial(user string, key ssh.Signer, answer ssh.KeyboardInteractiveChallenge) (*ssh.Client, error) {
@@ -163,6 +180,41 @@ func TestUnapprovedDevicesNeverReachPIN(t *testing.T) {
 	f.reject(t, "bob", f.key, unexpected)
 	f.server.Revoke(f.id)
 	f.reject(t, "alice", f.key, unexpected)
+}
+
+// Simulate a device agent returning a cached proof on a fresh handshake.
+type staleProof struct {
+	ssh.Signer
+	proof  *ssh.Signature
+	reused bool
+}
+
+func (s *staleProof) Sign(random io.Reader, data []byte) (*ssh.Signature, error) {
+	if s.proof != nil {
+		s.reused = true
+		return s.proof, nil
+	}
+	sig, err := s.Signer.Sign(random, data)
+	s.proof = sig
+	return sig, err
+}
+
+func TestPreviousProofCannotResumeUnlockedDevice(t *testing.T) {
+	f := start(t, 0)
+	device := &staleProof{Signer: f.key}
+	first, err := f.dial(f.id.User, device, correct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Close() }()
+	f.reject(t, f.id.User, device, func(string, string, []string, []bool) ([]string, error) {
+		t.Error("PIN requested after stale proof")
+		return nil, errors.New("unexpected prompt")
+	})
+	if !device.reused {
+		t.Fatal("second handshake never requested the device proof")
+	}
+	f.open(t, f.connect(t, nil), "/signer/ssh")
 }
 
 func TestDeviceBindingAndLock(t *testing.T) {

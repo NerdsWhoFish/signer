@@ -49,7 +49,7 @@ func TestServerInput(t *testing.T) {
 	}
 	for _, bad := range []string{"0", "-1m", "unknown"} {
 		cfg.Lifetime = bad
-		if err := cfg.run(t.Context()); err == nil || err.Error() != "invalid session lifetime" {
+		if err := cfg.run(t.Context(), ""); err == nil || err.Error() != "invalid session lifetime" {
 			t.Fatalf("accepted invalid lifetime %q", bad)
 		}
 	}

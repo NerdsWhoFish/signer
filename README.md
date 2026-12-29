@@ -2,7 +2,7 @@
 
 Signer lets a workstation use SSH and OpenPGP working keys held by a self-hosted GnuPG service.
 Start with disposable keys and the [service setup guide](docs/server.md).
-See the [v0.1 plan](plan.md) and [SSH transport decision](adr/0001-use-ssh-for-agent-transport.md).
+See the [release checks](docs/release-checks.md), [security policy](SECURITY.md) and [SSH transport decision](adr/0001-use-ssh-for-agent-transport.md).
 
 ## Test the SSH transport
 

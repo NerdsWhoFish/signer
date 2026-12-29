@@ -14,6 +14,7 @@ client_pid=
 device_pid=
 
 stop() {
+    kill -CONT "$1" 2>/dev/null || true
     kill -TERM "$1"
     wait "$1"
 }
@@ -200,10 +201,16 @@ test -z "$(find "$GNUPGHOME" -name '*.key' -print)"
 test "$(wc -l < prompts)" -eq 1
 echo 'PASS OpenPGP signing and decryption on the shared unlock'
 
+kill -STOP "$client_pid"
+wait_for grep -q '^State:.*T (stopped)' "/proc/$client_pid/status"
 sleep "$((session_seconds + 1))"
-list_identity
+kill -CONT "$client_pid"
+list_identity &
+list_pid=$!
+gpg --no-options --batch --no-autostart --decrypt message.gpg | cmp - message
+wait "$list_pid"
 test "$(wc -l < prompts)" -eq 2
-echo 'PASS a new PIN prompt after device expiry'
+echo 'PASS one shared PIN prompt after client suspension across expiry'
 
 stop "$client_pid"
 client_pid=
@@ -222,3 +229,12 @@ stop "$server_pid"
 server_pid=
 test -z "$(ls -A /work/runtime)"
 echo 'PASS explicit lock and socket cleanup'
+
+signer admin --db /work/policy.db --pepper-file /work/pepper revoke fixture "$device_fingerprint"
+if signer serve --config /work/server.json >revoked.log 2>&1; then
+    echo 'Revoked device accepted through stale config' >&2
+    exit 1
+fi
+grep -q 'unknown, duplicate or empty device binding' revoked.log
+test -z "$(ls -A /work/runtime)"
+echo 'PASS offline revocation blocks startup with a stale binding'

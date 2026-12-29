@@ -4,8 +4,19 @@
 {{- end -}}
 {{- $image := printf "%s@%s" (required "image.repository is required" .Values.image.repository) $digest -}}
 {{- $config := required "config.existingSecret is required" .Values.config.existingSecret -}}
+{{- $proxy := .Values.proxyTLS.existingSecret -}}
 {{- $seed := .Values.policy.seedSecret -}}
+{{- $requirePolicy := .Values.policy.requireExisting -}}
 {{- $keys := .Values.config.keys -}}
+{{- if not (kindIs "bool" $requirePolicy) -}}
+{{- fail "policy.requireExisting must be a boolean" -}}
+{{- end -}}
+{{- if and $requirePolicy $seed -}}
+{{- fail "policy.requireExisting is incompatible with policy.seedSecret" -}}
+{{- end -}}
+{{- if and $requirePolicy (or (not $keys) (has "policy.db" $keys)) -}}
+{{- fail "policy.requireExisting requires config.keys excluding policy.db" -}}
+{{- end -}}
 {{- $bao := .Values.transit -}}
 {{- if $bao.enabled -}}
 {{- if not (regexMatch "^https://[a-zA-Z0-9.-]+(:[0-9]+)?$" $bao.address) -}}
@@ -63,8 +74,8 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       initContainers:
-        {{- if $seed }}
-        - name: seed-policy
+        {{- if or $seed $requirePolicy }}
+        - name: {{ ternary "require-policy" "seed-policy" $requirePolicy }}
           image: {{ $image | quote }}
           securityContext:
             {{- include "signer.containerSecurity" . | nindent 12 }}
@@ -74,13 +85,20 @@ spec:
           command: ["/bin/sh", "-ec"]
           args:
             - |
-              {{- .Files.Get "files/seed-policy.sh" | nindent 14 }}
+              {{- .Files.Get "files/prepare-policy.sh" | nindent 14 }}
+            - signer-policy
+            - {{ ternary "require-existing" "seed" $requirePolicy }}
           volumeMounts:
             - name: policy
               mountPath: /policy
+              {{- if $requirePolicy }}
+              readOnly: true
+              {{- end }}
+            {{- if $seed }}
             - name: policy-seed
               mountPath: /seed
               readOnly: true
+            {{- end }}
         {{- end }}
         - name: stage-config
           image: {{ $image | quote }}
@@ -97,10 +115,20 @@ spec:
                   install -m 0600 "$input" "/stage/private/${input##*/}"
                 fi
               done
+              {{- if $proxy }}
+              mkdir -p /stage/private/proxy-tls
+              for file in tls.crt tls.key ca.crt; do
+                test -s "/proxy/$file"
+                install -m 0600 "/proxy/$file" "/stage/private/proxy-tls/$file"
+              done
+              {{- end }}
           volumeMounts:
             - name: config-source
               mountPath: /input
               readOnly: true
+            {{- if $proxy }}
+            - {name: proxy-tls, mountPath: /proxy, readOnly: true}
+            {{- end }}
             - name: config
               mountPath: /stage
         {{- if $bao.enabled }}
@@ -132,7 +160,14 @@ spec:
       containers:
         - name: signer
           image: {{ $image | quote }}
-          args: ["serve", "--config", "/etc/signer/server.json"]
+          args:
+            - serve
+            - --config
+            - /etc/signer/server.json
+            {{- if $proxy }}
+            - --proxy-tls-dir
+            - /etc/signer/proxy-tls
+            {{- end }}
           {{- if or .Values.telemetry.otlpEndpoint $loopback }}
           env:
             {{- with .Values.telemetry.otlpEndpoint }}
@@ -175,7 +210,7 @@ spec:
               mountPath: /run/signer
             - name: policy
               mountPath: /var/lib/signer
-              {{- if $seed }}
+              {{- if or $seed $requirePolicy }}
               subPath: private
               {{- end }}
       volumes:
@@ -197,6 +232,15 @@ spec:
               - {key: pepper, path: pepper}
               - {key: worker-passphrase, path: worker-passphrase}
               - {key: host, path: host}
+        {{- end }}
+        {{- if $proxy }}
+        - name: proxy-tls
+          secret:
+            secretName: {{ $proxy | quote }}
+            items:
+              - {key: ca.crt, path: ca.crt}
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
         {{- end }}
         - name: config-source
           secret:

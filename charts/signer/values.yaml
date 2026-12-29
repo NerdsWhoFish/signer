@@ -24,10 +24,17 @@ policy:
   existingClaim: ""
   # Opt in only for a new claim. The Secret must contain policy.db.
   seedSecret: ""
+  # Require an operator-prepared private/policy.db on the claim.
+  # Leave seedSecret empty in this mode.
+  requireExisting: false
 
 readiness:
   # Match the listener in server.json. Use loopback for 127.0.0.1:2222.
   mode: tcp
+
+proxyTLS:
+  # A dedicated CA and server keypair for the proxy-to-Signer hop.
+  existingSecret: ""
 
 telemetry:
   otlpEndpoint: ""

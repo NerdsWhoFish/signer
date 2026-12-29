@@ -3,6 +3,7 @@ package sshgate_test
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -101,6 +102,49 @@ func TestClientExpiry(t *testing.T) {
 				t.Fatal("expected disconnect at expiry")
 			}
 		}
+	}
+}
+
+func TestNetworkLossAcrossExpiry(t *testing.T) {
+	link := make(chan net.Conn, 1)
+	f := startWithTransport(t, 2*time.Second, link)
+	var prompts atomic.Int32
+	c, err := workstation.New(f.workstation(&prompts))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	request := func(ep sshgate.Endpoint, want int32) (net.Conn, time.Time) {
+		t.Helper()
+		peer := localStream(t, c, ep)
+		var user, fp, endpoint string
+		var ns int64
+		if _, err := fmt.Fscanln(peer, &user, &fp, &endpoint, &ns); err != nil {
+			t.Fatal(err)
+		}
+		if got := prompts.Load(); got != want || endpoint != string(ep) {
+			t.Fatalf("endpoint %q with %d prompts, want %q with %d", endpoint, got, ep, want)
+		}
+		return peer, time.Unix(0, ns)
+	}
+	first, deadline := request(sshgate.SSHAgent, 1)
+	if err := (<-link).Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatal("agent stream survived network loss")
+	}
+	second, resumed := request(sshgate.OpenPGP, 1)
+	if !resumed.Equal(deadline) {
+		t.Fatal("network change moved the device deadline")
+	}
+	if _, err := second.Read(make([]byte, 1)); err != io.EOF || time.Now().Before(deadline) {
+		t.Fatal("resumed connection did not close at the original deadline")
+	}
+	_, next := request(sshgate.SSHAgent, 2)
+	_, shared := request(sshgate.OpenPGP, 2)
+	if !next.After(deadline) || !shared.Equal(next) {
+		t.Fatal("agent sockets did not share the new unlock")
 	}
 }
 
