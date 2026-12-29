@@ -29,6 +29,7 @@ jobs:
       id-token: write
     env:
       GOWORK: "off"
+      GOTOOLCHAIN: local
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -52,7 +53,8 @@ jobs:
           fi
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
-          go-version-file: go.mod
+          go-version: '1.27.x'
+          check-latest: true
           cache: false
       - name: Check release prerequisites
         run: |
@@ -64,6 +66,7 @@ jobs:
             echo '::error::The production serve command is required.'
             exit 1
           fi
+      - run: go tool -modfile=.github/tools/go.mod govulncheck ./...
       - run: go test -race ./...
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
         with:

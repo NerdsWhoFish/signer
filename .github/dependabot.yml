@@ -1,0 +1,32 @@
+---
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directories:
+      - /
+      - /.github/tools
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-type: all
+    groups:
+      go-compatible:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-name: "alpine"
+        update-types: ["version-update:semver-patch"]
