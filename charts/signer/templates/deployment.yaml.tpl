@@ -4,6 +4,7 @@
 {{- end -}}
 {{- $image := printf "%s@%s" (required "image.repository is required" .Values.image.repository) $digest -}}
 {{- $config := required "config.existingSecret is required" .Values.config.existingSecret -}}
+{{- $proxy := .Values.proxyTLS.existingSecret -}}
 {{- $seed := .Values.policy.seedSecret -}}
 {{- $keys := .Values.config.keys -}}
 {{- $bao := .Values.transit -}}
@@ -97,10 +98,20 @@ spec:
                   install -m 0600 "$input" "/stage/private/${input##*/}"
                 fi
               done
+              {{- if $proxy }}
+              mkdir -p /stage/private/proxy-tls
+              for file in tls.crt tls.key ca.crt; do
+                test -s "/proxy/$file"
+                install -m 0600 "/proxy/$file" "/stage/private/proxy-tls/$file"
+              done
+              {{- end }}
           volumeMounts:
             - name: config-source
               mountPath: /input
               readOnly: true
+            {{- if $proxy }}
+            - {name: proxy-tls, mountPath: /proxy, readOnly: true}
+            {{- end }}
             - name: config
               mountPath: /stage
         {{- if $bao.enabled }}
@@ -132,7 +143,14 @@ spec:
       containers:
         - name: signer
           image: {{ $image | quote }}
-          args: ["serve", "--config", "/etc/signer/server.json"]
+          args:
+            - serve
+            - --config
+            - /etc/signer/server.json
+            {{- if $proxy }}
+            - --proxy-tls-dir
+            - /etc/signer/proxy-tls
+            {{- end }}
           {{- if or .Values.telemetry.otlpEndpoint $loopback }}
           env:
             {{- with .Values.telemetry.otlpEndpoint }}
@@ -197,6 +215,15 @@ spec:
               - {key: pepper, path: pepper}
               - {key: worker-passphrase, path: worker-passphrase}
               - {key: host, path: host}
+        {{- end }}
+        {{- if $proxy }}
+        - name: proxy-tls
+          secret:
+            secretName: {{ $proxy | quote }}
+            items:
+              - {key: ca.crt, path: ca.crt}
+              - {key: tls.crt, path: tls.crt}
+              - {key: tls.key, path: tls.key}
         {{- end }}
         - name: config-source
           secret:

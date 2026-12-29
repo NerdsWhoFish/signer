@@ -29,6 +29,10 @@ readiness:
   # Match the listener in server.json. Use loopback for 127.0.0.1:2222.
   mode: tcp
 
+proxyTLS:
+  # A dedicated CA and server keypair for the proxy-to-Signer hop.
+  existingSecret: ""
+
 telemetry:
   otlpEndpoint: ""
 

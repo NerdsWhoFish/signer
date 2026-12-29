@@ -42,6 +42,7 @@ pod_spec() {
 }
 pod_spec "$scratch/chart.yaml" | jq -e '
     (.initContainers | length == 1) and
+    (.containers[0].args == ["serve","--config","/etc/signer/server.json"]) and
     (.containers[0].readinessProbe == {tcpSocket: {port: "ssh"}}) and
     (.containers[0].env == null) and
     (.containers[0].volumeMounts[] | select(.name == "policy") | .subPath == null) and
@@ -106,9 +107,18 @@ for invalid in 'config.keys={server.json,pepper}' 'config.keys={server.json,work
     fi
 done
 
+helm template fixture charts/signer "${transit_values[@]}" \
+    --set-string proxyTLS.existingSecret=proxy-server > "$scratch/proxy.yaml"
+pod_spec "$scratch/proxy.yaml" | jq -e '
+    (.containers[0].args[-2:] == ["--proxy-tls-dir","/etc/signer/proxy-tls"]) and
+    ([.initContainers[], .containers[]] |
+      map(select(any(.volumeMounts[]; .name=="proxy-tls" and .readOnly)) | .name) == ["stage-config"]) and
+    (.volumes[] | select(.name=="proxy-tls") |
+      .secret.secretName=="proxy-server" and [.secret.items[].key] == ["ca.crt","tls.crt","tls.key"])
+' >/dev/null
 stage_config=$(yq -er '
     select(.kind == "Deployment") | .spec.template.spec.initContainers[0].args[0]
-' "$scratch/chart.yaml")
+' "$scratch/proxy.yaml")
 
 for arch in amd64 arm64; do
     archive="dist/signer_${version}_linux_${arch}.tar.gz"
@@ -142,6 +152,9 @@ for arch in amd64 arm64; do
         cat <<'FIXTURE'
 printf '{}\n' > /input/server.json
 printf 'fixture\n' > /input/worker.bundle
+for test_file in tls.crt tls.key ca.crt; do
+    printf '%s\n' "$test_file" > "/proxy/$test_file"
+done
 FIXTURE
         printf '%s\n' "$stage_config"
         cat <<'CHECK'
@@ -150,8 +163,13 @@ test "$(stat -c '%a %u' /stage/private/server.json)" = '600 10001'
 test "$(stat -c '%a %u' /stage/private/worker.bundle)" = '600 10001'
 cmp /input/server.json /stage/private/server.json
 cmp /input/worker.bundle /stage/private/worker.bundle
+for test_file in tls.crt tls.key ca.crt; do
+    cmp "/proxy/$test_file" "/stage/private/proxy-tls/$test_file"
+    test "$(stat -c '%a %u' "/stage/private/proxy-tls/$test_file")" = '600 10001'
+done
 CHECK
     } | docker run -i "${runtime[@]}" --tmpfs /input:mode=0777 \
+        --tmpfs /proxy:mode=0777 \
         --tmpfs /stage:mode=0777 --entrypoint /bin/sh "$image" -e
     docker run "${runtime[@]}" --tmpfs /policy:mode=0777 \
         --tmpfs /seed:mode=0700,uid=10001,gid=10001 \
