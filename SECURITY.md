@@ -1,8 +1,8 @@
 # Security policy
 
-Signer is under development.
-Use disposable credentials until the release checks in [the plan](plan.md) pass.
-No release has been approved for production key custody.
+For production use, start with v1.0.2 or later and verify the [release checks](plan.md#release-checks) against your deployment using disposable credentials. Earlier versions lack the proxy authentication and recovery controls covered by this review.
+
+Trust the host and workload administrators with the working keys. Keep the primary private key offline. Use [separate custody inputs](docs/key-custody.md) and [authenticated proxy transport](docs/proxy-tls.md) on shared networks. Restore the current policy and reconcile revocations before reopening access. The [release review](docs/release-checks.md) describes the tests and their limits.
 
 ## Report a vulnerability
 

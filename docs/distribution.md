@@ -2,7 +2,7 @@
 
 The packaging configuration covers Linux and macOS on amd64 and arm64.
 The container and chart expect the `signer serve` command.
-Wait for a reviewed server release before using either with working keys.
+Use v1.0.2 or later for the [reviewed deployment](release-checks.md).
 
 ## Install and verify
 

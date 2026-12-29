@@ -16,4 +16,6 @@ signer serve --config /etc/signer/server.json --proxy-tls-dir /run/signer/proxy-
 
 Configure the proxy to verify Signer's server certificate and DNS name, negotiate TLS 1.3, and present a client certificate with a chain to the dedicated client CA. Keep the proxy's client key accessible only to the proxy. Restart the signer after rotating the staged files. Connections require a complete mutual authentication on every TLS handshake.
 
+For Helm, set `proxyTLS.existingSecret` to the name of a Secret with these three files. Chart 1.2.0 stages them in memory and passes `--proxy-tls-dir` to the v1.0.2 server. Rotate the Secret and restart the server before either certificate expires.
+
 Exercise the public SSH path through the proxy with a disposable enrolled key. Verify that direct SSH and a TLS connection without the approved proxy credential both fail before a PIN prompt. Without the flag, Signer uses its original plain SSH listener.
